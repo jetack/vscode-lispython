@@ -803,10 +803,11 @@ export function fieldBlanksEnd(text: string, i: number, rule: WordBoundaryRule):
  * and a malformed conversion (the `!`, the name, or one character, by the spec's conversion
  * rules). An unclosed string or literal is no refusal: its text holds the offset. Past a
  * refusal the scan goes on in place, as the reader recovers: the stack keeps its entries up
- * to its innermost literal, and the scan resumes in that literal's text at the refusal's end
- * (or where it last resumed, when later), so it always reaches the offset. The lexer reads past the offset
- * where lispython's does (to a string's closing quote), so `text` must end where the caller's
- * scan ends.
+ * to its innermost literal (`refuse` says when that one is dropped too), and the scan resumes
+ * at the refusal's end (or where it last resumed, when later) in the text of the innermost
+ * literal then held (top level when none), so it always reaches the offset. The lexer reads
+ * past the offset where lispython's does (to a string's closing quote), so `text` must end
+ * where the caller's scan ends.
  * Injected into the webview, so self-contained but for the injected fieldBlanksEnd.
  */
 export function caretContext(text: string, offset: number, rule: WordBoundaryRule): CaretContext {
