@@ -579,11 +579,13 @@ async function sendTopLevelForm(): Promise<void> {
 
 async function sendTextToRepl(text: string, editor?: vscode.TextEditor, range?: [number, number]): Promise<void> {
     if (!editor || !range) return;
+    // The text and range describe this version; starting the server below can take a while.
+    const version = editor.document.version;
     if (!nreplConnected()) {
         await startNrepl();
     }
     if (nreplConnected()) {
-        evalAndShow(text, editor, range);
+        evalAndShow(text, editor, range, version);
     }
 }
 
@@ -935,30 +937,39 @@ function clearResultDecoration(): void {
     }
 }
 
-async function evalAndShow(code: string, editor: vscode.TextEditor, range: [number, number]): Promise<void> {
+/** Counts evals so only the latest one may decorate, whatever order replies arrive in. */
+let evalGeneration = 0;
+
+async function evalAndShow(
+    code: string, editor: vscode.TextEditor, range: [number, number], version: number,
+): Promise<void> {
     try {
+        const generation = ++evalGeneration;
         clearResultDecoration();
-        const version = editor.document.version;
         const result = await nreplEval(code, editor.document, range);
         appendToReplPanel(code, result);
 
-        // A late reply belongs to the code as it was sent: once the document was edited or
-        // another editor took focus, decorating would pin a stale result on the wrong text.
-        if (editor.document.version !== version || vscode.window.activeTextEditor !== editor) return;
+        // A late reply belongs to the code as it was sent: once the document was edited, another
+        // editor took focus or a newer eval started, decorating would pin a stale result.
+        if (generation !== evalGeneration
+            || editor.document.version !== version
+            || vscode.window.activeTextEditor !== editor) return;
 
-        const parts: string[] = [];
+        let shown: { inline: string; full?: string } | undefined;
         if (result.error) {
-            parts.push(`Error: ${result.error}`);
-        } else if (result.value && result.value !== 'None') {
-            parts.push(result.value);
+            // A traceback's exception is its last line.
+            const t = inlineResultText(result.error, { pick: 'last' });
+            shown = { inline: `Error: ${t.inline}`, full: t.full };
+        } else if (result.value?.trim() && result.value !== 'None') {
+            shown = inlineResultText(result.value);
         } else if (result[NREPL_STDOUT_FIELD]?.trim()) {
-            parts.push(result[NREPL_STDOUT_FIELD].trimEnd());
+            shown = inlineResultText(result[NREPL_STDOUT_FIELD]);
         } else if (result[NREPL_STDERR_FIELD]?.trim()) {
-            parts.push(result[NREPL_STDERR_FIELD].trimEnd());
+            shown = inlineResultText(result[NREPL_STDERR_FIELD]);
         }
 
-        if (parts.length > 0) {
-            const { inline, full } = inlineResultText(parts.join(' | '));
+        if (shown) {
+            const { inline, full } = shown;
             const endPos = editor.document.positionAt(range[1]);
             const line = endPos.line;
             const lineEnd = editor.document.lineAt(line).range.end;
@@ -967,23 +978,29 @@ async function evalAndShow(code: string, editor: vscode.TextEditor, range: [numb
                 ? new vscode.ThemeColor('errorForeground')
                 : new vscode.ThemeColor('editorInfo.foreground');
 
-            const decoration: vscode.DecorationOptions = {
+            const decorations: vscode.DecorationOptions[] = [{
                 range: new vscode.Range(lineEnd, lineEnd),
-                // lpy-mode lays a multi-line result out as aligned lines under the eval line;
-                // VS Code has no stable API for virtual lines (editor insets are proposed-only),
-                // so the full value goes in a hover, as Calva and the Julia extension do.
-                // Untrusted markdown: no command links, no copy button.
-                hoverMessage: full === undefined ? undefined : new vscode.MarkdownString(markdownCodeBlock(full)),
                 renderOptions: {
                     after: {
                         contentText: ` => ${inline}`,
                         color,
                     },
                 },
-            };
+            }];
+            if (full !== undefined) {
+                // lpy-mode lays a multi-line result out as aligned lines under the eval line;
+                // VS Code has no stable API for virtual lines (editor insets are proposed-only),
+                // so the full value goes in a hover. A zero-width range at the line end is hard
+                // to hover, so the hover sits on the evaluated code. Untrusted markdown: no
+                // command links, no copy button.
+                decorations.push({
+                    range: new vscode.Range(editor.document.positionAt(range[0]), endPos),
+                    hoverMessage: new vscode.MarkdownString(markdownCodeBlock(full)),
+                });
+            }
             // One result decoration at a time, even across editors.
             clearResultDecoration();
-            editor.setDecorations(resultDecorationType, [decoration]);
+            editor.setDecorations(resultDecorationType, decorations);
             decoratedEditor = editor;
         }
     } catch (err) {

@@ -18,6 +18,21 @@ test('inlineResultText summarises a multi-line value and keeps the full text', (
     assert.deepStrictEqual(core.inlineResultText('a\r\nb'), { inline: 'a … (+1 lines)', full: 'a\nb' });
 });
 
+test('inlineResultText skips leading blank lines and reduces blank values to empty', () => {
+    assert.deepStrictEqual(core.inlineResultText('\n\nfoo\nbar'), { inline: 'foo … (+1 lines)', full: '\n\nfoo\nbar' });
+    assert.deepStrictEqual(core.inlineResultText(''), { inline: '' });
+    assert.deepStrictEqual(core.inlineResultText('\n\n'), { inline: '' });
+});
+
+test('inlineResultText pick last shows a traceback\'s exception line', () => {
+    const err = 'Traceback:\n  File "/tmp/a.py", line 12, in <module>\nValueError: bad value\n';
+    const r = core.inlineResultText(err, { pick: 'last' });
+    assert.strictEqual(r.inline, 'ValueError: bad value … (+2 lines)');
+    assert.strictEqual(r.full, err.trimEnd());
+    assert.deepStrictEqual(core.inlineResultText('ValueError: x', { pick: 'last' }), { inline: 'ValueError: x' });
+    assert.strictEqual(core.inlineResultText(err).inline, 'Traceback: … (+2 lines)');
+});
+
 test('markdownCodeBlock fence outgrows backticks inside the text', () => {
     const text = 'before\n```\nescaped?\n```\nafter';
     const block = core.markdownCodeBlock(text);

@@ -1741,15 +1741,21 @@ export class NreplServerSupervisor {
  * The "(+N lines)" counts every line after the first shown one (blank lines
  * inside the value included): it is what the inline text hides.
  */
-export function inlineResultText(value: string): { inline: string; full?: string } {
+export function inlineResultText(
+    value: string,
+    opts: { pick?: 'first' | 'last' } = {},
+): { inline: string; full?: string } {
     const full = value.replace(/\r\n/g, '\n').trimEnd();
     const lines = full.split('\n');
-    const first = lines.findIndex((l) => l.trim() !== '');
-    if (first < 0 || first === lines.length - 1) {
-        return { inline: first < 0 ? '' : lines[first].trimEnd() };
-    }
-    const hidden = lines.length - first - 1;
-    return { inline: `${lines[first].trimEnd()} … (+${hidden} lines)`, full };
+    const nonEmpty = lines.filter((l) => l.trim() !== '');
+    if (nonEmpty.length === 0) return { inline: '' };
+    // "first" starts at the first non-empty line and counts what follows it; "last" (a traceback,
+    // whose exception comes last) shows the final line and counts every other line.
+    const last = opts.pick === 'last';
+    const shown = last ? lines.length - 1 : lines.findIndex((l) => l.trim() !== '');
+    if (lines.length === 1 || (!last && shown === lines.length - 1)) return { inline: lines[shown].trimEnd() };
+    const hidden = last ? lines.length - 1 : lines.length - shown - 1;
+    return { inline: `${lines[shown].trimEnd()} … (+${hidden} lines)`, full };
 }
 
 /** Fence text as a markdown code block whose fence outgrows any backtick run inside it. */
