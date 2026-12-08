@@ -33,27 +33,41 @@ export function lspInitializationOptions(setting: string | undefined): { backend
     return { backend: setting };
 }
 
-/** `arg` as one word of a shell command line: POSIX sh quoting, or cmd-style double quotes on win32. */
-export function shellQuote(arg: string, platform: NodeJS.Platform = process.platform): string {
+/** lispython's source repository, the `Repository` URL in its pyproject.toml. */
+export const LISPYTHON_REPOSITORY = 'https://github.com/jetack/lispython';
+
+/**
+ * `program` as the command word of a terminal command line: POSIX sh quoting, or on win32 the
+ * PowerShell form. PowerShell is VS Code's default Windows terminal, and it reads a leading
+ * quoted string as a value, not a command, so a quoted path needs the call operator `&`
+ * (`& "C:\Program Files\...\python.exe" ...`); cmd.exe does not accept that form.
+ */
+export function shellCommandWord(program: string, platform: NodeJS.Platform = process.platform): string {
     if (platform === 'win32') {
-        // Windows paths cannot contain a double quote, so wrapping is enough.
-        return /^[\w\\/:.+-]+$/.test(arg) ? arg : `"${arg}"`;
+        if (/^[\w\\/:.+-]+$/.test(program)) return program;
+        // Windows paths cannot hold a double quote; PowerShell expands $ and ` inside one.
+        return `& "${program.replace(/[`$]/g, '`$&')}"`;
     }
-    return /^[\w/.,:+@%=-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
+    return /^[\w/.,:+@%=-]+$/.test(program) ? program : `'${program.replace(/'/g, `'\\''`)}'`;
 }
 
 /**
  * `<python> -m pip install "lispython[<extra>]"`, the one builder for every install command the
  * extension shows or copies. It runs pip through the selected interpreter, because a bare `pip`
  * is whichever comes first on PATH and can install into a different environment.
+ *
+ * `fromRepository` installs lispython from its repository instead of PyPI, for features no PyPI
+ * release has yet. It force-reinstalls because the repository still carries the released version
+ * number, so `-U` would keep the installed release.
  */
 export function lispythonInstallCommand(
     pythonPath: string,
     extra: string | undefined,
-    { upgrade = false, platform = process.platform }: { upgrade?: boolean; platform?: NodeJS.Platform } = {},
+    { fromRepository = false, platform = process.platform }: { fromRepository?: boolean; platform?: NodeJS.Platform } = {},
 ): string {
-    const requirement = extra ? `"lispython[${extra}]"` : 'lispython';
-    return `${shellQuote(pythonPath, platform)} -m pip install ${upgrade ? '-U ' : ''}${requirement}`;
+    const name = extra ? `lispython[${extra}]` : 'lispython';
+    const requirement = fromRepository ? `"${name} @ git+${LISPYTHON_REPOSITORY}"` : extra ? `"${name}"` : name;
+    return `${shellCommandWord(pythonPath, platform)} -m pip install ${fromRepository ? '--force-reinstall ' : ''}${requirement}`;
 }
 
 /** Whether a setting names a backend whose installation is worth checking. */
@@ -125,11 +139,11 @@ export function backendProblem(
     const consequence = 'so the server runs with Python type checking, completion and hover off.';
     const extra = isLspBackend(name) ? LSP_BACKEND_EXTRAS[name] : undefined;
     if (result === 'unsupported') {
-        const installCommand = lispythonInstallCommand(pythonPath, extra, { upgrade: true, platform });
+        // No PyPI release has the backend selector yet, so the command installs the repository's.
+        const installCommand = lispythonInstallCommand(pythonPath, extra, { fromRepository: true, platform });
         return {
-            message: `LisPython LSP: the lispython at ${pythonPath} does not support choosing a Python backend ` +
-                `(it needs a lispython release after 0.6.0), so the server ignores "${name}". ` +
-                `Upgrade it with: ${installCommand}`,
+            message: `LisPython LSP: the lispython at ${pythonPath} has no Python backend selector, ` +
+                `so the server ignores "${name}". Install lispython from its repository with: ${installCommand}`,
             installCommand,
         };
     }

@@ -17,11 +17,12 @@ import {
     replPanelResult, type ReplPanelResult, NREPL_STDOUT_FIELD, NREPL_STDERR_FIELD, replScopeView, symbolPrefixStart, wordBoundaryRule, mergeCompletionResults, nreplReplaceStart,
 } from './nreplCore';
 import {
-    backendProbeArgs, backendProblem, lspInitializationOptions, parseBackendProbe, shouldProbeBackend,
+    backendProbeArgs, backendProblem, lispythonInstallCommand, lspInitializationOptions, parseBackendProbe,
+    shouldProbeBackend,
 } from './lspBackend';
 
 let client: LanguageClient | undefined;
-// Bumped by every server start, so a backend probe of an earlier server stays silent.
+// Bumped by every server start and stop, so a backend probe of an earlier server stays silent.
 let lspGeneration = 0;
 let statusBarItem: vscode.StatusBarItem;
 
@@ -275,7 +276,7 @@ async function launchLspClient(): Promise<void> {
     if (!probe.hasLispy) {
         throw new Error(
             `Python at '${serverCommand}' does not have lispython installed. ` +
-            `Install it with 'pip install lispython' or select a different interpreter.`
+            `Install it with '${lispythonInstallCommand(serverCommand, undefined)}' or select a different interpreter.`
         );
     }
 
@@ -334,9 +335,19 @@ async function launchLspClient(): Promise<void> {
 }
 
 async function shutdownLspClient(): Promise<void> {
-    if (client) {
-        await client.stop();
-        client = undefined;
+    // A backend probe still running for this server must not warn once it is gone.
+    lspGeneration++;
+    const current = client;
+    client = undefined;
+    if (!current) return;
+    // vscode-languageclient's stop() throws unless the client is running, and a start that failed
+    // leaves it in startFailed. Clearing `client` first and swallowing that error keeps one failed
+    // start from making every later restart and deactivate fail.
+    try {
+        await current.stop();
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        current.outputChannel.appendLine(`Stopping the previous language server: ${msg}`);
     }
 }
 
@@ -1483,5 +1494,13 @@ export function deactivate(): Thenable<void> | undefined {
     disconnectNrepl();
     nreplStatusItem?.dispose();
     nreplOutputChannel?.dispose();
-    return stopLspServer();
+    // The stop waits its turn on the lifecycle queue, behind a start whose initialize may never
+    // answer. Bound that wait so deactivation cannot hang; when it lapses, the extension host's exit
+    // closes the server's stdin, which ends it.
+    return Promise.race([
+        stopLspServer(),
+        new Promise<void>((resolve) => setTimeout(resolve, DEACTIVATE_STOP_WAIT_MS).unref()),
+    ]);
 }
+
+const DEACTIVATE_STOP_WAIT_MS = 3000;

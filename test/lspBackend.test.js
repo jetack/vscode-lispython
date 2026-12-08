@@ -36,6 +36,7 @@ function hasPython3() {
 const CAPTURE_SERVER = `
 const fs = require('fs');
 const out = process.argv[2];
+const failMarker = process.argv[4];
 fs.appendFileSync(process.argv[3], process.pid + '\\n');
 let buf = Buffer.alloc(0);
 function send(msg) {
@@ -55,6 +56,11 @@ process.stdin.on('data', (d) => {
         buf = buf.subarray(start + len);
         if (msg.method === 'initialize') {
             fs.appendFileSync(out, JSON.stringify(msg.params) + '\\n');
+            // failFirstStart: the first server ever started dies at initialize.
+            if (failMarker && !fs.existsSync(failMarker)) {
+                fs.writeFileSync(failMarker, '');
+                process.exit(1);
+            }
             send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: {} } });
         } else if (msg.method === 'shutdown') {
             send({ jsonrpc: '2.0', id: msg.id, result: null });
@@ -90,11 +96,12 @@ function makeTempDir(prefix) {
 /**
  * A temp interpreter whose `lispy.lsp.backend` reports `installed` as installed. `backendModule`
  * replaces the whole stub module (an older lispython, say); null leaves it out, as lispython
- * 0.6.0 does. `gateInterpreterProbe` holds the extension's has-lispython probe until `openGate()`.
+ * 0.6.0 does. `gateInterpreterProbe` holds the extension's has-lispython probe until `openGate()`;
+ * `failFirstStart` makes the first server exit at its initialize.
  * Every run is logged to calls.tsv as its kind and working directory; `-m pip` records its
  * arguments to pip.args instead of installing anything.
  */
-function makeFakePython({ installed = [], backendModule, gateInterpreterProbe = false } = {}) {
+function makeFakePython({ installed = [], backendModule, gateInterpreterProbe = false, failFirstStart = false } = {}) {
     const dir = makeTempDir('lispy-backend-');
     const pkg = path.join(dir, 'pkg', 'lispy', 'lsp');
     fs.mkdirSync(pkg, { recursive: true });
@@ -130,7 +137,8 @@ function makeFakePython({ installed = [], backendModule, gateInterpreterProbe = 
             ? `if [ "$kind" = interpreter-probe ]; then while [ ! -e "${gate}" ]; do sleep 0.05; done; fi`
             : '',
         'if [ "$kind" = server ]; then',
-        `  exec "${process.execPath}" "${capture}" "${initLog}" "${path.join(dir, 'server.pids')}"`,
+        `  exec "${process.execPath}" "${capture}" "${initLog}" "${path.join(dir, 'server.pids')}" ` +
+            `"${failFirstStart ? path.join(dir, 'failed-once') : ''}"`,
         'fi',
         `PYTHONPATH="${path.join(dir, 'pkg')}" exec python3 "$@"`,
         '',
@@ -200,6 +208,7 @@ async function activateWith(settings, { warningChoice, workspaceFolder } = {}) {
             return warningChoice?.(msg, items);
         },
         showInformationMessage: async () => undefined,
+        showErrorMessage: async () => undefined,
         createOutputChannel: () => Object.assign(Object.create(makeStub()), {
             append: (s) => { output.push(String(s)); },
             appendLine: (s) => { output.push(String(s)); },
@@ -310,11 +319,13 @@ test('a lispython without the backend selector warns to upgrade it', { skip: nee
         );
         try {
             const w = await waitFor(() => ext.warnings.find((x) => /"ty"/.test(x.msg)), 'upgrade warning');
-            assert.match(w.msg, /does not support choosing a Python backend/);
+            assert.match(w.msg, /has no Python backend selector/);
             const copied = await waitFor(() => ext.clipboard[0], 'clipboard');
             assert.ok(w.msg.includes(copied), w.msg);
             runInShell(copied);
-            assert.deepStrictEqual(fake.pipArgs(), ['install', '-U', 'lispython[lsp-ty]']);
+            // No PyPI release has the selector, so the command installs the repository's lispython.
+            assert.deepStrictEqual(fake.pipArgs(),
+                ['install', '--force-reinstall', `lispython[lsp-ty] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
         } finally {
             await ext.stop();
         }
@@ -386,13 +397,47 @@ test('the install command runs pip through the selected interpreter, however its
     const args = () => fs.readFileSync(path.join(dir, 'args'), 'utf8').split('\n').filter(Boolean);
     runInShell(backendLib.lispythonInstallCommand(python, 'lsp-ty', { platform: 'linux' }));
     assert.deepStrictEqual(args(), ['-m', 'pip', 'install', 'lispython[lsp-ty]']);
-    runInShell(backendLib.lispythonInstallCommand(python, 'lsp', { upgrade: true, platform: 'linux' }));
-    assert.deepStrictEqual(args(), ['-m', 'pip', 'install', '-U', 'lispython[lsp]']);
+    runInShell(backendLib.lispythonInstallCommand(python, 'lsp', { fromRepository: true, platform: 'linux' }));
+    assert.deepStrictEqual(args(),
+        ['-m', 'pip', 'install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
 });
 
-test('on Windows the interpreter path is double-quoted when it needs quoting', () => {
-    const cmd = backendLib.lispythonInstallCommand('C:\\Program Files\\Python312\\python.exe', 'lsp-ty', { platform: 'win32' });
-    assert.ok(cmd.startsWith('"C:\\Program Files\\Python312\\python.exe" -m pip install '), cmd);
+// PowerShell, VS Code's default Windows terminal, runs a quoted program only through `&`.
+test('on Windows a quoted interpreter path is invoked the way PowerShell runs it', () => {
+    const cmd = (p) => backendLib.lispythonInstallCommand(p, 'lsp-ty', { platform: 'win32' });
+    assert.strictEqual(cmd('C:\\Program Files\\Python312\\python.exe'),
+        '& "C:\\Program Files\\Python312\\python.exe" -m pip install "lispython[lsp-ty]"');
+    assert.strictEqual(cmd('C:\\Users\\me\\.venv\\Scripts\\python.exe'),
+        'C:\\Users\\me\\.venv\\Scripts\\python.exe -m pip install "lispython[lsp-ty]"');
+    // $ and ` are live inside a PowerShell double-quoted string.
+    assert.strictEqual(cmd('C:\\a $b`c\\python.exe'),
+        '& "C:\\a `$b``c\\python.exe" -m pip install "lispython[lsp-ty]"');
+});
+
+test('a failed server start does not block later restarts', { skip: needsPython }, async () => {
+    // A failed initialize makes vscode-languageclient call its own stop() unawaited while still
+    // starting, which rejects unhandled. The extension host logs such rejections; here they are
+    // collected instead of failing the test, and must all be that library's.
+    const runnerHandlers = process.listeners('unhandledRejection');
+    const swallowed = [];
+    process.removeAllListeners('unhandledRejection');
+    process.on('unhandledRejection', (e) => swallowed.push(e));
+    const fake = makeFakePython({ installed: ['ty', 'pyrefly'], failFirstStart: true });
+    const ext = await activateWith({ 'lsp.pythonPath': fake.python, 'lsp.backend': 'ty' });
+    try {
+        await ext.activation;
+        assert.strictEqual(initializeParams(fake.initLog).length, 1, 'the first start reached initialize');
+        ext.changeSetting('lsp.backend', 'pyrefly');
+        const all = await waitFor(() => initializeParams(fake.initLog).length === 2 && initializeParams(fake.initLog), 'a second initialize');
+        assert.strictEqual(all[1].initializationOptions?.backend, 'pyrefly');
+    } finally {
+        await ext.stop();
+        process.removeAllListeners('unhandledRejection');
+        for (const h of runnerHandlers) process.on('unhandledRejection', h);
+    }
+    for (const e of swallowed) {
+        assert.match(String(e?.message), /^(Client is not running and can't be stopped|Pending response rejected since connection got disposed)/);
+    }
 });
 
 test('the setting enum offers auto, off and exactly the backends the extension knows', () => {
@@ -421,9 +466,11 @@ test('the backend probe answers for every backend against a lispython checkout',
     }
     assert.strictEqual(await probe('no-such-backend'), 'unknown');
 
-    const extras = JSON.parse(execFileSync(python, ['-c',
-        'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))["project"]["optional-dependencies"]))',
+    const project = JSON.parse(execFileSync(python, ['-c',
+        'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))["project"]))',
         path.join(checkout, 'pyproject.toml')], { encoding: 'utf8' }));
+    assert.strictEqual(project.urls.Repository, backendLib.LISPYTHON_REPOSITORY);
+    const extras = project['optional-dependencies'];
     for (const name of backendLib.LSP_BACKENDS) {
         const extra = backendLib.LSP_BACKEND_EXTRAS[name];
         assert.ok((extras[extra] ?? []).some((req) => req.startsWith(name)),
