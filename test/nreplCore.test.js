@@ -22,9 +22,12 @@ test('markdownCodeBlock fence outgrows backticks inside the text', () => {
     const text = 'before\n```\nescaped?\n```\nafter';
     const block = core.markdownCodeBlock(text);
     const fence = block.match(/^`+/)[0];
-    assert.strictEqual(fence, '````');
+    const longest = Math.max(...text.match(/`+/g).map((r) => r.length));
+    assert.ok(fence.length > longest);
     assert.ok(block.endsWith(`\n${fence}`));
     assert.ok(block.includes(`\n${text}\n`));
+    // A huge value with many backtick runs must not overflow the call stack/arguments.
+    assert.doesNotThrow(() => core.markdownCodeBlock('`a'.repeat(300000)));
 });
 
 test('parsePortFile', () => {

@@ -937,10 +937,15 @@ function clearResultDecoration(): void {
 
 async function evalAndShow(code: string, editor: vscode.TextEditor, range: [number, number]): Promise<void> {
     try {
+        clearResultDecoration();
+        const version = editor.document.version;
         const result = await nreplEval(code, editor.document, range);
         appendToReplPanel(code, result);
 
-        // Also show inline decoration briefly
+        // A late reply belongs to the code as it was sent: once the document was edited or
+        // another editor took focus, decorating would pin a stale result on the wrong text.
+        if (editor.document.version !== version || vscode.window.activeTextEditor !== editor) return;
+
         const parts: string[] = [];
         if (result.error) {
             parts.push(`Error: ${result.error}`);

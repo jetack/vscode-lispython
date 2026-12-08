@@ -1742,7 +1742,7 @@ export class NreplServerSupervisor {
  * inside the value included): it is what the inline text hides.
  */
 export function inlineResultText(value: string): { inline: string; full?: string } {
-    const full = value.replace(/\r\n/g, '\n').replace(/\s+$/, '');
+    const full = value.replace(/\r\n/g, '\n').trimEnd();
     const lines = full.split('\n');
     const first = lines.findIndex((l) => l.trim() !== '');
     if (first < 0 || first === lines.length - 1) {
@@ -1754,7 +1754,9 @@ export function inlineResultText(value: string): { inline: string; full?: string
 
 /** Fence text as a markdown code block whose fence outgrows any backtick run inside it. */
 export function markdownCodeBlock(text: string): string {
-    const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
+    // A loop, not Math.max(...runs): a huge value has too many runs for the argument limit.
+    let longest = 0;
+    for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
     const fence = '`'.repeat(Math.max(3, longest + 1));
     return `${fence}text\n${text}\n${fence}`;
 }
