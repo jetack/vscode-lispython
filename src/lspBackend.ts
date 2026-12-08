@@ -4,11 +4,14 @@
 // Pure (no vscode import), so the tests load it directly. The setting's enum in package.json
 // mirrors LSP_BACKENDS; test/lspBackend.test.js pins the two together.
 
-/** The backends lispython's `lispy.lsp.backend.BACKENDS` knows, each with its pip extra. */
+/**
+ * The backends lispython's `lispy.lsp.backend.BACKENDS` knows, each with its pip extra. The key
+ * order is the server's automatic order (`DEFAULT_BACKENDS`).
+ */
 export const LSP_BACKEND_EXTRAS = {
-    basedpyright: 'lsp',
+    ty: 'lsp',
+    basedpyright: 'lsp-basedpyright',
     pyrefly: 'lsp-pyrefly',
-    ty: 'lsp-ty',
 } as const;
 
 export type LspBackend = keyof typeof LSP_BACKEND_EXTRAS;
@@ -25,8 +28,9 @@ export function isLspBackend(name: string): name is LspBackend {
 
 /**
  * The server's initializationOptions for a `lispython.lsp.backend` value. `auto` (or no value)
- * sends no `backend` key, so the server keeps its own default (basedpyright, else pyrefly, else
- * off); any other value is sent as is, and the server turns a name it cannot run into off.
+ * sends no `backend` key, so the server keeps its own default (ty, else basedpyright, else
+ * pyrefly, else off); any other value is sent as is, and the server turns a name it cannot run
+ * into off.
  */
 export function lspInitializationOptions(setting: string | undefined): { backend: string } | undefined {
     if (!setting || setting === LSP_BACKEND_AUTO) return undefined;

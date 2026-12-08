@@ -299,7 +299,7 @@ test('a named backend the interpreter lacks warns with its install command', { s
         assert.ok(w.msg.includes(copied), `warning does not name the copied command: ${w.msg}`);
         // The copied command installs through the selected interpreter, not a bare pip.
         runInShell(copied);
-        assert.deepStrictEqual(fake.pipArgs(), ['install', 'lispython[lsp-ty]']);
+        assert.deepStrictEqual(fake.pipArgs(), ['install', 'lispython[lsp]']);
     } finally {
         await ext.stop();
     }
@@ -325,7 +325,7 @@ test('a lispython without the backend selector warns to upgrade it', { skip: nee
             runInShell(copied);
             // No PyPI release has the selector, so the command installs the repository's lispython.
             assert.deepStrictEqual(fake.pipArgs(),
-                ['install', '--force-reinstall', `lispython[lsp-ty] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
+                ['install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
         } finally {
             await ext.stop();
         }
@@ -448,8 +448,8 @@ test('the setting enum offers auto, off and exactly the backends the extension k
     assert.strictEqual(prop.default, 'auto');
 });
 
-// Pins the lispython side the probe depends on: lispy.lsp.backend's BACKENDS and backend_argv,
-// and the pip extras the warning names.
+// Pins the lispython side the extension depends on: lispy.lsp.backend's BACKENDS, backend_argv
+// and automatic order, and the pip extras the warning names.
 test('the backend probe answers for every backend against a lispython checkout', async (t) => {
     const checkout = findLispython(path.join('src', 'lispy', 'lsp', 'backend.lpy'));
     if (checkout === undefined) return t.skip('lispython checkout not found; set LISPYTHON_DIR');
@@ -465,6 +465,11 @@ test('the backend probe answers for every backend against a lispython checkout',
         assert.ok(['installed', 'missing'].includes(await probe(name)), name);
     }
     assert.strictEqual(await probe('no-such-backend'), 'unknown');
+
+    const defaults = JSON.parse(execFileSync(python, ['-c',
+        'import json, lispy; from lispy.lsp.backend import DEFAULT_BACKENDS; print(json.dumps(DEFAULT_BACKENDS))'],
+    { env, encoding: 'utf8', timeout: 60000 }));
+    assert.deepStrictEqual(backendLib.LSP_BACKENDS, defaults);
 
     const project = JSON.parse(execFileSync(python, ['-c',
         'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))["project"]))',
