@@ -969,6 +969,9 @@ async function evalAndShow(code: string, editor: vscode.TextEditor, range: [numb
 
             const decoration: vscode.DecorationOptions = {
                 range: new vscode.Range(lineEnd, lineEnd),
+                // lpy-mode lays a multi-line result out as aligned lines under the eval line;
+                // VS Code has no stable API for virtual lines (editor insets are proposed-only),
+                // so the full value goes in a hover, as Calva and the Julia extension do.
                 // Untrusted markdown: no command links, no copy button.
                 hoverMessage: full === undefined ? undefined : new vscode.MarkdownString(markdownCodeBlock(full)),
                 renderOptions: {
