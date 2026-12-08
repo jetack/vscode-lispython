@@ -79,11 +79,15 @@ export function shouldProbeBackend(setting: string | undefined): setting is stri
     return !!setting && setting !== LSP_BACKEND_AUTO && setting !== LSP_BACKEND_OFF;
 }
 
+const BACKEND_PROBE_STATES = ['installed', 'missing', 'outdated', 'unknown', 'unsupported'] as const;
+
 /**
  * `unsupported`: the lispython predates the backend selector (no `lispy.lsp.backend`, or one
  * without `BACKENDS`/`backend_argv`), so its server ignores `initializationOptions.backend`.
+ * `outdated`: the backend is missing and the lispython predates ty becoming the default, so its
+ * extras are not LSP_BACKEND_EXTRAS (`lsp` installs basedpyright there).
  */
-export type BackendProbeResult = 'installed' | 'missing' | 'unknown' | 'unsupported';
+export type BackendProbeResult = typeof BACKEND_PROBE_STATES[number];
 
 const PROBE_TAG = 'lispython-backend:';
 
@@ -106,10 +110,12 @@ else:
         state = "unsupported"
     elif name not in backend.BACKENDS:
         state = "unknown"
-    elif backend.backend_argv(name) is None:
+    elif backend.backend_argv(name) is not None:
+        state = "installed"
+    elif "ty" in getattr(backend, "DEFAULT_BACKENDS", ()):
         state = "missing"
     else:
-        state = "installed"
+        state = "outdated"
 print("${PROBE_TAG}" + state)
 `;
 
@@ -124,8 +130,7 @@ export function parseBackendProbe(stdout: string): BackendProbeResult | undefine
         const trimmed = line.trim();
         if (!trimmed.startsWith(PROBE_TAG)) continue;
         const state = trimmed.slice(PROBE_TAG.length);
-        return state === 'installed' || state === 'missing' || state === 'unknown' || state === 'unsupported'
-            ? state : undefined;
+        return BACKEND_PROBE_STATES.find((known) => known === state);
     }
     return undefined;
 }
@@ -151,15 +156,20 @@ export function backendProblem(
             installCommand,
         };
     }
-    if (result === 'missing' && extra) {
-        const installCommand = lispythonInstallCommand(pythonPath, extra, { platform });
+    if ((result === 'missing' || result === 'outdated') && extra) {
+        // An outdated lispython's extras name other packages, so replace it before using one.
+        const fromRepository = result === 'outdated';
+        const installCommand = lispythonInstallCommand(pythonPath, extra, { fromRepository, platform });
+        const remedy = fromRepository
+            ? 'The extras of this lispython predate ty becoming the default; reinstall it from its repository with:'
+            : 'Install it with:';
         return {
             message: `LisPython LSP: the Python backend "${name}" is not installed for ${pythonPath}, ` +
-                `${consequence} Install it with: ${installCommand}`,
+                `${consequence} ${remedy} ${installCommand}`,
             installCommand,
         };
     }
-    if (result === 'unknown' || result === 'missing') {
+    if (result === 'unknown' || result === 'missing' || result === 'outdated') {
         return {
             message: `LisPython LSP: the lispython at ${pythonPath} does not know the Python backend "${name}", ` +
                 `${consequence} Pick one of ${LSP_BACKENDS.join(', ')}, or upgrade lispython.`,

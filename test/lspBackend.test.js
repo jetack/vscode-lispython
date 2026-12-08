@@ -94,14 +94,17 @@ function makeTempDir(prefix) {
 }
 
 /**
- * A temp interpreter whose `lispy.lsp.backend` reports `installed` as installed. `backendModule`
- * replaces the whole stub module (an older lispython, say); null leaves it out, as lispython
- * 0.6.0 does. `gateInterpreterProbe` holds the extension's has-lispython probe until `openGate()`;
+ * A temp interpreter whose `lispy.lsp.backend` reports `installed` as installed and
+ * `defaultBackends` as its DEFAULT_BACKENDS. `backendModule` replaces the whole stub module (an
+ * older lispython, say); null leaves it out, as lispython 0.6.0 does. `gateInterpreterProbe` holds the extension's has-lispython probe until `openGate()`;
  * `failFirstStart` makes the first server exit at its initialize.
  * Every run is logged to calls.tsv as its kind and working directory; `-m pip` records its
  * arguments to pip.args instead of installing anything.
  */
-function makeFakePython({ installed = [], backendModule, gateInterpreterProbe = false, failFirstStart = false } = {}) {
+function makeFakePython({
+    installed = [], defaultBackends = ['ty', 'basedpyright', 'pyrefly'], backendModule,
+    gateInterpreterProbe = false, failFirstStart = false,
+} = {}) {
     const dir = makeTempDir('lispy-backend-');
     const pkg = path.join(dir, 'pkg', 'lispy', 'lsp');
     fs.mkdirSync(pkg, { recursive: true });
@@ -110,6 +113,7 @@ function makeFakePython({ installed = [], backendModule, gateInterpreterProbe = 
     if (backendModule !== null) {
         fs.writeFileSync(path.join(pkg, 'backend.py'), backendModule ?? [
             'BACKENDS = {"basedpyright": None, "pyrefly": None, "ty": None}',
+            `DEFAULT_BACKENDS = tuple(${JSON.stringify(defaultBackends)})`,
             `INSTALLED = ${JSON.stringify(installed)}`,
             'def backend_argv(name):',
             '    return ["fake", name] if name in INSTALLED else None',
@@ -305,7 +309,24 @@ test('a named backend the interpreter lacks warns with its install command', { s
     }
 });
 
-test('a lispython without the backend selector warns to upgrade it', { skip: needsPython }, async () => {
+test('a missing backend on a pre-ty-default lispython reinstalls it from the repository', { skip: needsPython }, async () => {
+    const fake = makeFakePython({ installed: ['basedpyright'], defaultBackends: ['basedpyright', 'pyrefly'] });
+    const ext = await activateWith(
+        { 'lsp.pythonPath': fake.python, 'lsp.backend': 'ty' },
+        { warningChoice: (_m, items) => items.find((i) => /copy/i.test(i)) },
+    );
+    try {
+        const copied = await waitFor(() => ext.clipboard[0], 'clipboard');
+        runInShell(copied);
+        // Its `lsp` extra installs basedpyright, so a plain install would not bring ty.
+        assert.deepStrictEqual(fake.pipArgs(),
+            ['install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
+    } finally {
+        await ext.stop();
+    }
+});
+
+test('a lispython without the backend selector warns to upgrade it',{ skip: needsPython }, async () => {
     const cases = [
         // lispython 0.6.0: no lispy.lsp.backend at all.
         makeFakePython({ backendModule: null }),
