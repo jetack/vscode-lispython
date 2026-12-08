@@ -4,11 +4,14 @@
 // Pure (no vscode import), so the tests load it directly. The setting's enum in package.json
 // mirrors LSP_BACKENDS; test/lspBackend.test.js pins the two together.
 
-/** The backends lispython's `lispy.lsp.backend.BACKENDS` knows, each with its pip extra. */
+/**
+ * The backends lispython's `lispy.lsp.backend.BACKENDS` knows, each with its pip extra. The key
+ * order is the server's automatic order (`DEFAULT_BACKENDS`).
+ */
 export const LSP_BACKEND_EXTRAS = {
-    basedpyright: 'lsp',
+    ty: 'lsp',
+    basedpyright: 'lsp-basedpyright',
     pyrefly: 'lsp-pyrefly',
-    ty: 'lsp-ty',
 } as const;
 
 export type LspBackend = keyof typeof LSP_BACKEND_EXTRAS;
@@ -25,8 +28,9 @@ export function isLspBackend(name: string): name is LspBackend {
 
 /**
  * The server's initializationOptions for a `lispython.lsp.backend` value. `auto` (or no value)
- * sends no `backend` key, so the server keeps its own default (basedpyright, else pyrefly, else
- * off); any other value is sent as is, and the server turns a name it cannot run into off.
+ * sends no `backend` key, so the server keeps its own default (ty, else basedpyright, else
+ * pyrefly, else off); any other value is sent as is, and the server turns a name it cannot run
+ * into off.
  */
 export function lspInitializationOptions(setting: string | undefined): { backend: string } | undefined {
     if (!setting || setting === LSP_BACKEND_AUTO) return undefined;
@@ -75,11 +79,16 @@ export function shouldProbeBackend(setting: string | undefined): setting is stri
     return !!setting && setting !== LSP_BACKEND_AUTO && setting !== LSP_BACKEND_OFF;
 }
 
+const BACKEND_PROBE_STATES = ['installed', 'missing', 'outdated', 'unknown', 'unsupported'] as const;
+
 /**
  * `unsupported`: the lispython predates the backend selector (no `lispy.lsp.backend`, or one
  * without `BACKENDS`/`backend_argv`), so its server ignores `initializationOptions.backend`.
+ * `outdated`: the backend is missing and the lispython predates ty becoming the default. Some of
+ * its extras differ from LSP_BACKEND_EXTRAS (`lsp` installs basedpyright there), so every backend
+ * is installed by reinstalling lispython from its repository, one rule.
  */
-export type BackendProbeResult = 'installed' | 'missing' | 'unknown' | 'unsupported';
+export type BackendProbeResult = typeof BACKEND_PROBE_STATES[number];
 
 const PROBE_TAG = 'lispython-backend:';
 
@@ -102,10 +111,12 @@ else:
         state = "unsupported"
     elif name not in backend.BACKENDS:
         state = "unknown"
-    elif backend.backend_argv(name) is None:
+    elif backend.backend_argv(name) is not None:
+        state = "installed"
+    elif "ty" in getattr(backend, "DEFAULT_BACKENDS", ()):
         state = "missing"
     else:
-        state = "installed"
+        state = "outdated"
 print("${PROBE_TAG}" + state)
 `;
 
@@ -120,8 +131,7 @@ export function parseBackendProbe(stdout: string): BackendProbeResult | undefine
         const trimmed = line.trim();
         if (!trimmed.startsWith(PROBE_TAG)) continue;
         const state = trimmed.slice(PROBE_TAG.length);
-        return state === 'installed' || state === 'missing' || state === 'unknown' || state === 'unsupported'
-            ? state : undefined;
+        return BACKEND_PROBE_STATES.find((known) => known === state);
     }
     return undefined;
 }
@@ -138,28 +148,27 @@ export function backendProblem(
 ): BackendProblem | undefined {
     const consequence = 'so the server runs with Python type checking, completion and hover off.';
     const extra = isLspBackend(name) ? LSP_BACKEND_EXTRAS[name] : undefined;
+    const notInstalled = `the Python backend "${name}" is not installed for ${pythonPath}, ${consequence}`;
+    const unknown = `the lispython at ${pythonPath} does not know the Python backend "${name}", ${consequence}`;
+    const withCommand = (text: string, fromRepository: boolean): BackendProblem => {
+        const installCommand = lispythonInstallCommand(pythonPath, extra, { fromRepository, platform });
+        return { message: `LisPython LSP: ${text} ${installCommand}`, installCommand };
+    };
     if (result === 'unsupported') {
         // No PyPI release has the backend selector yet, so the command installs the repository's.
-        const installCommand = lispythonInstallCommand(pythonPath, extra, { fromRepository: true, platform });
-        return {
-            message: `LisPython LSP: the lispython at ${pythonPath} has no Python backend selector, ` +
-                `so the server ignores "${name}". Install lispython from its repository with: ${installCommand}`,
-            installCommand,
-        };
+        return withCommand(`the lispython at ${pythonPath} has no Python backend selector, ` +
+            `so the server ignores "${name}". Install lispython from its repository with:`, true);
     }
-    if (result === 'missing' && extra) {
-        const installCommand = lispythonInstallCommand(pythonPath, extra, { platform });
-        return {
-            message: `LisPython LSP: the Python backend "${name}" is not installed for ${pythonPath}, ` +
-                `${consequence} Install it with: ${installCommand}`,
-            installCommand,
-        };
+    if (result === 'installed') return undefined;
+    if (!extra) {
+        return { message: `LisPython LSP: ${unknown} Pick one of ${LSP_BACKENDS.join(', ')}, or upgrade lispython.` };
     }
-    if (result === 'unknown' || result === 'missing') {
-        return {
-            message: `LisPython LSP: the lispython at ${pythonPath} does not know the Python backend "${name}", ` +
-                `${consequence} Pick one of ${LSP_BACKENDS.join(', ')}, or upgrade lispython.`,
-        };
+    if (result === 'missing') return withCommand(`${notInstalled} Install it with:`, false);
+    if (result === 'outdated') {
+        // An outdated lispython's extras name other packages, so replace it before using one.
+        return withCommand(`${notInstalled} The extras of this lispython predate ty becoming the default; ` +
+            'reinstall it from its repository with:', true);
     }
-    return undefined;
+    // A backend the extension knows and this lispython does not: its selector predates it.
+    return withCommand(`${unknown} Reinstall it from its repository with:`, true);
 }

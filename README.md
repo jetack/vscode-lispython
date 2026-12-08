@@ -52,16 +52,16 @@ The REPL panel has an input line: Enter evaluates it in the scope shown in the p
 | Setting | Default | Description |
 |---|---|---|
 | `lispython.lsp.pythonPath` | `python3` | Path to the Python interpreter that has lispython installed |
-| `lispython.lsp.backend` | `auto` | Python type checker the language server runs: `auto`, `basedpyright`, `pyrefly`, `ty` or `off` |
+| `lispython.lsp.backend` | `auto` | Python type checker the language server runs: `auto`, `ty`, `basedpyright`, `pyrefly` or `off` |
 | `lispython.lpyPath` | `""` | Path to the `lpy` executable used by `Run File` and the REPL; empty looks next to the selected Python interpreter, then on PATH |
 
 ### Python backend
 
-The language server runs a Python type checker over the compiled code for Python type checking, completion and hover. `auto` lets the server pick: basedpyright when installed, else pyrefly when installed, else none. ty runs only when named. Changing the setting restarts the server.
+The language server runs a Python type checker over the compiled code for Python type checking, completion and hover. `auto` lets the server pick: ty when installed, else basedpyright when installed, else pyrefly when installed, else none. Under ty, `; pyright: ignore` comments suppress nothing; ty reads `; ty: ignore`. Changing the setting restarts the server. Upgrading to a lispython where ty is the default switches `auto` to ty; to keep basedpyright, set `lispython.lsp.backend` to `basedpyright` (install it with the `lsp-basedpyright` extra).
 
-Choosing a backend needs lispython's Python backend selector, which no PyPI release has yet: lispython 0.6.0, the latest on PyPI, has no Python backend and ignores this setting. Install lispython from its [repository](https://github.com/jetack/lispython) instead: `<python> -m pip install --force-reinstall "lispython[lsp-ty] @ git+https://github.com/jetack/lispython"` (with the extra of the backend you want). `--force-reinstall` is needed because the repository still carries version 0.6.0, so `-U` keeps an installed 0.6.0. When the selected interpreter's lispython has no backend selector and a backend is named, the extension warns and offers this command.
+Choosing a backend needs lispython's Python backend selector, which no PyPI release has yet: lispython 0.6.0, the latest on PyPI, has no Python backend and ignores this setting. Install lispython from its [repository](https://github.com/jetack/lispython) instead: `<python> -m pip install --force-reinstall "lispython[lsp] @ git+https://github.com/jetack/lispython"` (with the extra of the backend you want). `--force-reinstall` is needed because the repository still carries version 0.6.0, so `-U` keeps an installed 0.6.0. When the selected interpreter's lispython has no backend selector and a backend is named, the extension warns and offers this command. A lispython installed from the repository before ty became the default has the old extra names; when the named backend is missing there, the extension detects it and offers the `--force-reinstall` repository command.
 
-Install a backend into the selected interpreter's environment with its extra, running pip through that interpreter so it lands in the same environment: `<python> -m pip install "lispython[lsp]"` (basedpyright), `"lispython[lsp-pyrefly]"` (pyrefly) or `"lispython[lsp-ty]"` (ty), where `<python>` is `lispython.lsp.pythonPath`. When the named backend is not installed for the selected interpreter, the server runs with those features off and the extension shows a warning with that command, built for the selected interpreter.
+Install a backend into the selected interpreter's environment with its extra, running pip through that interpreter so it lands in the same environment: `<python> -m pip install "lispython[lsp]"` (ty), `"lispython[lsp-basedpyright]"` (basedpyright) or `"lispython[lsp-pyrefly]"` (pyrefly), where `<python>` is `lispython.lsp.pythonPath`. When the named backend is not installed for the selected interpreter, the server runs with those features off and the extension shows a warning with that command, built for the selected interpreter.
 
 ## Development
 

@@ -94,14 +94,17 @@ function makeTempDir(prefix) {
 }
 
 /**
- * A temp interpreter whose `lispy.lsp.backend` reports `installed` as installed. `backendModule`
- * replaces the whole stub module (an older lispython, say); null leaves it out, as lispython
- * 0.6.0 does. `gateInterpreterProbe` holds the extension's has-lispython probe until `openGate()`;
+ * A temp interpreter whose `lispy.lsp.backend` reports `installed` as installed and
+ * `defaultBackends` as its DEFAULT_BACKENDS. `backendModule` replaces the whole stub module (an
+ * older lispython, say); null leaves it out, as lispython 0.6.0 does. `gateInterpreterProbe` holds the extension's has-lispython probe until `openGate()`;
  * `failFirstStart` makes the first server exit at its initialize.
  * Every run is logged to calls.tsv as its kind and working directory; `-m pip` records its
  * arguments to pip.args instead of installing anything.
  */
-function makeFakePython({ installed = [], backendModule, gateInterpreterProbe = false, failFirstStart = false } = {}) {
+function makeFakePython({
+    installed = [], defaultBackends = ['ty', 'basedpyright', 'pyrefly'], backendModule,
+    gateInterpreterProbe = false, failFirstStart = false,
+} = {}) {
     const dir = makeTempDir('lispy-backend-');
     const pkg = path.join(dir, 'pkg', 'lispy', 'lsp');
     fs.mkdirSync(pkg, { recursive: true });
@@ -110,6 +113,7 @@ function makeFakePython({ installed = [], backendModule, gateInterpreterProbe = 
     if (backendModule !== null) {
         fs.writeFileSync(path.join(pkg, 'backend.py'), backendModule ?? [
             'BACKENDS = {"basedpyright": None, "pyrefly": None, "ty": None}',
+            `DEFAULT_BACKENDS = tuple(${JSON.stringify(defaultBackends)})`,
             `INSTALLED = ${JSON.stringify(installed)}`,
             'def backend_argv(name):',
             '    return ["fake", name] if name in INSTALLED else None',
@@ -299,13 +303,42 @@ test('a named backend the interpreter lacks warns with its install command', { s
         assert.ok(w.msg.includes(copied), `warning does not name the copied command: ${w.msg}`);
         // The copied command installs through the selected interpreter, not a bare pip.
         runInShell(copied);
-        assert.deepStrictEqual(fake.pipArgs(), ['install', 'lispython[lsp-ty]']);
+        assert.deepStrictEqual(fake.pipArgs(), ['install', 'lispython[lsp]']);
     } finally {
         await ext.stop();
     }
 });
 
-test('a lispython without the backend selector warns to upgrade it', { skip: needsPython }, async () => {
+test('a pre-ty-default lispython that cannot run ty is reinstalled from the repository', { skip: needsPython }, async () => {
+    const cases = [
+        // Knows ty but lacks it; its `lsp` extra installs basedpyright, so a plain install would not bring ty.
+        makeFakePython({ installed: ['basedpyright'], defaultBackends: ['basedpyright', 'pyrefly'] }),
+        // A selector from before ty: ty is not among its BACKENDS.
+        makeFakePython({
+            backendModule: 'BACKENDS = {"basedpyright": None, "pyrefly": None}\n' +
+                'def backend_argv(name):\n    return None\n',
+        }),
+    ];
+    for (const fake of cases) {
+        const ext = await activateWith(
+            { 'lsp.pythonPath': fake.python, 'lsp.backend': 'ty' },
+            { warningChoice: (_m, items) => items.find((i) => /copy/i.test(i)) },
+        );
+        try {
+            const w = await waitFor(() => ext.warnings.find((x) => /"ty"/.test(x.msg)), 'reinstall warning');
+            assert.match(w.msg, /reinstall it from its repository/i);
+            const copied = await waitFor(() => ext.clipboard[0], 'clipboard');
+            assert.ok(w.msg.includes(copied), `warning does not name the copied command: ${w.msg}`);
+            runInShell(copied);
+            assert.deepStrictEqual(fake.pipArgs(),
+                ['install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
+        } finally {
+            await ext.stop();
+        }
+    }
+});
+
+test('a lispython without the backend selector warns to upgrade it',{ skip: needsPython }, async () => {
     const cases = [
         // lispython 0.6.0: no lispy.lsp.backend at all.
         makeFakePython({ backendModule: null }),
@@ -325,7 +358,7 @@ test('a lispython without the backend selector warns to upgrade it', { skip: nee
             runInShell(copied);
             // No PyPI release has the selector, so the command installs the repository's lispython.
             assert.deepStrictEqual(fake.pipArgs(),
-                ['install', '--force-reinstall', `lispython[lsp-ty] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
+                ['install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
         } finally {
             await ext.stop();
         }
@@ -448,8 +481,8 @@ test('the setting enum offers auto, off and exactly the backends the extension k
     assert.strictEqual(prop.default, 'auto');
 });
 
-// Pins the lispython side the probe depends on: lispy.lsp.backend's BACKENDS and backend_argv,
-// and the pip extras the warning names.
+// Pins the lispython side the extension depends on: lispy.lsp.backend's BACKENDS, backend_argv
+// and automatic order, and the pip extras the warning names.
 test('the backend probe answers for every backend against a lispython checkout', async (t) => {
     const checkout = findLispython(path.join('src', 'lispy', 'lsp', 'backend.lpy'));
     if (checkout === undefined) return t.skip('lispython checkout not found; set LISPYTHON_DIR');
@@ -465,6 +498,11 @@ test('the backend probe answers for every backend against a lispython checkout',
         assert.ok(['installed', 'missing'].includes(await probe(name)), name);
     }
     assert.strictEqual(await probe('no-such-backend'), 'unknown');
+
+    const defaults = JSON.parse(execFileSync(python, ['-c',
+        'import json, lispy; from lispy.lsp.backend import DEFAULT_BACKENDS; print(json.dumps(DEFAULT_BACKENDS))'],
+    { env, encoding: 'utf8', timeout: 60000 }));
+    assert.deepStrictEqual(backendLib.LSP_BACKENDS, defaults);
 
     const project = JSON.parse(execFileSync(python, ['-c',
         'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))["project"]))',
