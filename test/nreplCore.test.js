@@ -7,6 +7,44 @@ const net = require('net');
 const core = require('../out-test/nreplCore');
 const { findLispython } = require('./lispython');
 
+test('inlineResultText summarises a multi-line value and keeps the full text', () => {
+    const numpy = 'array([[ 0,  1,  2,  3],\n       [ 4,  5,  6,  7],\n       [ 8,  9, 10, 11]])';
+    assert.deepStrictEqual(core.inlineResultText(numpy), {
+        inline: 'array([[ 0,  1,  2,  3], … (+2 lines)',
+        full: numpy,
+    });
+    assert.deepStrictEqual(core.inlineResultText('42'), { inline: '42' });
+    assert.deepStrictEqual(core.inlineResultText('42\n\n'), { inline: '42' });
+    assert.deepStrictEqual(core.inlineResultText('a\r\nb'), { inline: 'a … (+1 lines)', full: 'a\nb' });
+});
+
+test('inlineResultText skips leading blank lines and reduces blank values to empty', () => {
+    assert.deepStrictEqual(core.inlineResultText('\n\nfoo\nbar'), { inline: 'foo … (+1 lines)', full: '\n\nfoo\nbar' });
+    assert.deepStrictEqual(core.inlineResultText(''), { inline: '' });
+    assert.deepStrictEqual(core.inlineResultText('\n\n'), { inline: '' });
+});
+
+test('inlineResultText pick last shows a traceback\'s exception line', () => {
+    const err = 'Traceback:\n  File "/tmp/a.py", line 12, in <module>\nValueError: bad value\n';
+    const r = core.inlineResultText(err, { pick: 'last' });
+    assert.strictEqual(r.inline, 'ValueError: bad value … (+2 lines)');
+    assert.strictEqual(r.full, err.trimEnd());
+    assert.deepStrictEqual(core.inlineResultText('ValueError: x', { pick: 'last' }), { inline: 'ValueError: x' });
+    assert.strictEqual(core.inlineResultText(err).inline, 'Traceback: … (+2 lines)');
+});
+
+test('markdownCodeBlock fence outgrows backticks inside the text', () => {
+    const text = 'before\n```\nescaped?\n```\nafter';
+    const block = core.markdownCodeBlock(text);
+    const fence = block.match(/^`+/)[0];
+    const longest = Math.max(...text.match(/`+/g).map((r) => r.length));
+    assert.ok(fence.length > longest);
+    assert.ok(block.endsWith(`\n${fence}`));
+    assert.ok(block.includes(`\n${text}\n`));
+    // A huge value with many backtick runs must not overflow the call stack/arguments.
+    assert.doesNotThrow(() => core.markdownCodeBlock('`a'.repeat(300000)));
+});
+
 test('parsePortFile', () => {
     assert.strictEqual(core.parsePortFile('5555'), 5555);
     assert.strictEqual(core.parsePortFile('5555\n'), 5555);

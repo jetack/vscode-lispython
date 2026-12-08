@@ -12,7 +12,7 @@ import {
 import {
     chooseNreplHome, findNreplPortFor, nreplCompletionItems, type NreplCompletionItem, getReplHtml, makeNonce, NREPL_PORT_FILE,
     NreplConnectCancelled, checkServerIdEcho, NreplConnection, evalMessage, completeMessage, macroexpandMessage, nreplRequestOn, openFileRefusedMessage, openFileWarning, resolveActiveFile,
-    resolveOpenableFile, nreplFileOf,
+    resolveOpenableFile, nreplFileOf, inlineResultText, markdownCodeBlock,
     NreplServerSupervisor, panelCompleteMessage, panelEvalMessage, ReplScopeState, replScopeChoices,
     replPanelResult, type ReplPanelResult, NREPL_STDOUT_FIELD, NREPL_STDERR_FIELD, replScopeView, symbolPrefixStart, wordBoundaryRule, mergeCompletionResults, nreplReplaceStart,
 } from './nreplCore';
@@ -579,11 +579,13 @@ async function sendTopLevelForm(): Promise<void> {
 
 async function sendTextToRepl(text: string, editor?: vscode.TextEditor, range?: [number, number]): Promise<void> {
     if (!editor || !range) return;
+    // The text and range describe this version; starting the server below can take a while.
+    const version = editor.document.version;
     if (!nreplConnected()) {
         await startNrepl();
     }
     if (nreplConnected()) {
-        evalAndShow(text, editor, range);
+        evalAndShow(text, editor, range, version);
     }
 }
 
@@ -617,6 +619,9 @@ const resultDecorationType = vscode.window.createTextEditorDecorationType({
     },
     isWholeLine: false,
 });
+// The hover over the evaluated code gets its own type: resultDecorationType's `after` would
+// inject an empty 1em gap at the end of that range.
+const resultHoverDecorationType = vscode.window.createTextEditorDecorationType({});
 
 let nreplPanel: vscode.WebviewPanel | undefined;
 
@@ -920,49 +925,90 @@ function nreplRequest(msg: Record<string, unknown>): Promise<any> {
     });
 }
 
-async function evalAndShow(code: string, editor: vscode.TextEditor, range: [number, number]): Promise<void> {
+/** The editor currently showing an eval result decoration, if any. */
+let decoratedEditor: vscode.TextEditor | undefined;
+
+/** The single lifetime policy for the result decoration: every trigger calls this. */
+function clearResultDecoration(): void {
+    const editor = decoratedEditor;
+    decoratedEditor = undefined;
+    if (!editor) return;
     try {
+        editor.setDecorations(resultDecorationType, []);
+        editor.setDecorations(resultHoverDecorationType, []);
+    } catch {
+        // Editor was disposed; its decorations are already gone.
+    }
+}
+
+/** Counts evals so only the latest one may decorate, whatever order replies arrive in. */
+let evalGeneration = 0;
+
+async function evalAndShow(
+    code: string, editor: vscode.TextEditor, range: [number, number], version: number,
+): Promise<void> {
+    try {
+        const generation = ++evalGeneration;
+        clearResultDecoration();
         const result = await nreplEval(code, editor.document, range);
         appendToReplPanel(code, result);
 
-        // Also show inline decoration briefly
-        const parts: string[] = [];
-        if (result.error) {
-            parts.push(`Error: ${result.error}`);
-        } else if (result.value && result.value !== 'None') {
-            parts.push(result.value);
+        // A late reply belongs to the code as it was sent: once the document was edited, another
+        // editor took focus or a newer eval started, decorating would pin a stale result.
+        if (generation !== evalGeneration
+            || editor.document.version !== version
+            || vscode.window.activeTextEditor !== editor) return;
+
+        let shown: { inline: string; full?: string } | undefined;
+        const isError = Boolean(result.error?.trim());
+        if (result.error && isError) {
+            // A traceback's exception is its last line.
+            const t = inlineResultText(result.error, { pick: 'last' });
+            shown = { inline: `Error: ${t.inline}`, full: t.full };
+        } else if (result.value?.trim() && result.value !== 'None') {
+            shown = inlineResultText(result.value);
         } else if (result[NREPL_STDOUT_FIELD]?.trim()) {
-            parts.push(result[NREPL_STDOUT_FIELD].trimEnd());
+            shown = inlineResultText(result[NREPL_STDOUT_FIELD]);
         } else if (result[NREPL_STDERR_FIELD]?.trim()) {
-            parts.push(result[NREPL_STDERR_FIELD].trimEnd());
+            shown = inlineResultText(result[NREPL_STDERR_FIELD]);
         }
 
-        if (parts.length > 0) {
-            const msg = parts.join(' | ');
+        if (shown) {
+            const { inline, full } = shown;
             const endPos = editor.document.positionAt(range[1]);
             const line = endPos.line;
             const lineEnd = editor.document.lineAt(line).range.end;
 
-            const color = result.error
+            const color = isError
                 ? new vscode.ThemeColor('errorForeground')
                 : new vscode.ThemeColor('editorInfo.foreground');
 
-            const decoration: vscode.DecorationOptions = {
+            const afterDecoration: vscode.DecorationOptions = {
                 range: new vscode.Range(lineEnd, lineEnd),
                 renderOptions: {
                     after: {
-                        contentText: ` => ${msg}`,
+                        contentText: ` => ${inline}`,
                         color,
                     },
                 },
             };
-            editor.setDecorations(resultDecorationType, [decoration]);
-
-            setTimeout(() => {
-                if (vscode.window.activeTextEditor === editor) {
-                    editor.setDecorations(resultDecorationType, []);
-                }
-            }, 5000);
+            const hoverDecorations: vscode.DecorationOptions[] = [];
+            if (full !== undefined) {
+                // lpy-mode lays a multi-line result out as aligned lines under the eval line;
+                // VS Code has no stable API for virtual lines (editor insets are proposed-only),
+                // so the full value goes in a hover. A zero-width range at the line end is hard
+                // to hover, so the hover sits on the evaluated code. Untrusted markdown: no
+                // command links, no copy button.
+                hoverDecorations.push({
+                    range: new vscode.Range(editor.document.positionAt(range[0]), endPos),
+                    hoverMessage: new vscode.MarkdownString(markdownCodeBlock(full)),
+                });
+            }
+            // One result decoration at a time, even across editors.
+            clearResultDecoration();
+            editor.setDecorations(resultDecorationType, [afterDecoration]);
+            editor.setDecorations(resultHoverDecorationType, hoverDecorations);
+            decoratedEditor = editor;
         }
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1276,6 +1322,10 @@ export async function activate(context: vscode.ExtensionContext) {
 
     trackLispyEditor(vscode.window.activeTextEditor);
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(trackLispyEditor));
+    context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => clearResultDecoration()));
+    context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((e) => {
+        if (e.contentChanges.length > 0 && e.document === decoratedEditor?.document) clearResultDecoration();
+    }));
 
     // Status bar
     createStatusBar(context);

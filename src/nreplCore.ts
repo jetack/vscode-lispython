@@ -1733,3 +1733,36 @@ export class NreplServerSupervisor {
         });
     }
 }
+
+/**
+ * Split an eval result into the one-line text shown inline after the code and,
+ * for a multi-line value, the full text for a hover. VS Code renders decoration
+ * text on a single line, so a numpy repr or traceback must be summarised.
+ * The "(+N lines)" counts every line after the first shown one (blank lines
+ * inside the value included): it is what the inline text hides.
+ */
+export function inlineResultText(
+    value: string,
+    opts: { pick?: 'first' | 'last' } = {},
+): { inline: string; full?: string } {
+    const full = value.replace(/\r\n/g, '\n').trimEnd();
+    const lines = full.split('\n');
+    const nonEmpty = lines.filter((l) => l.trim() !== '');
+    if (nonEmpty.length === 0) return { inline: '' };
+    // "first" starts at the first non-empty line and counts what follows it; "last" (a traceback,
+    // whose exception comes last) shows the final line and counts every other line.
+    const last = opts.pick === 'last';
+    const shown = last ? lines.length - 1 : lines.findIndex((l) => l.trim() !== '');
+    if (lines.length === 1 || (!last && shown === lines.length - 1)) return { inline: lines[shown].trimEnd() };
+    const hidden = last ? lines.length - 1 : lines.length - shown - 1;
+    return { inline: `${lines[shown].trimEnd()} … (+${hidden} lines)`, full };
+}
+
+/** Fence text as a markdown code block whose fence outgrows any backtick run inside it. */
+export function markdownCodeBlock(text: string): string {
+    // A loop, not Math.max(...runs): a huge value has too many runs for the argument limit.
+    let longest = 0;
+    for (const run of text.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
+    const fence = '`'.repeat(Math.max(3, longest + 1));
+    return `${fence}text\n${text}\n${fence}`;
+}
