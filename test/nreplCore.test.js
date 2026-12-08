@@ -257,6 +257,8 @@ function makeElement() {
         focused: false,
         focus() { this.focused = true; },
         scrollIntoView() {},
+        // innerHTML is never parsed: each selector gets one stand-in element.
+        querySelector(sel) { return ((this.queried ??= {})[sel] ??= makeElement()); },
     };
 }
 
@@ -317,14 +319,27 @@ webviewTest('injected escapeHtml/linkifyErrors work inside the webview script', 
     assert.ok(w.els.entries.children.at(-1).innerHTML.startsWith('<div class="input-line" data-prompt="&lt;i&gt;&quot;.lpy&gt; ">'));
 });
 
-webviewTest('webview: lead is drawn only when it is a string, escaped in its attribute', (core) => {
+webviewTest('webview: lead is drawn only for multi-line code and when a string, escaped in its attribute', (core) => {
     const w = loadReplWebview(core);
-    w.send({ type: 'eval', code: '(a)', result: {}, lead: '  "><b>(' });
+    w.send({ type: 'eval', code: '(a\n b)', result: {}, lead: '  "><b>(' });
     assert.ok(w.els.entries.children.at(-1).innerHTML.includes(
-        '<div class="code"><span class="lead" data-lead="  &quot;&gt;&lt;b&gt;("></span>(a)</div>'));
+        '<div class="code"><span class="lead" data-lead="  &quot;&gt;&lt;b&gt;("></span>(a\n b)</div>'));
     for (const lead of [7, { x: 1 }, '']) {
-        w.send({ type: 'eval', code: '(a)', result: {}, lead });
-        assert.ok(w.els.entries.children.at(-1).innerHTML.includes('<div class="code">(a)</div>'), String(lead));
+        w.send({ type: 'eval', code: '(a\n b)', result: {}, lead });
+        assert.ok(w.els.entries.children.at(-1).innerHTML.includes('<div class="code">(a\n b)</div>'), String(lead));
+    }
+    w.send({ type: 'eval', code: '(a)', result: {}, lead: '    (b ' });
+    assert.ok(w.els.entries.children.at(-1).innerHTML.includes('<div class="code">(a)</div>'), 'single line: no lead');
+});
+
+webviewTest('webview: tabSize applies to the echoed code only as an integer 1..32', (core) => {
+    const w = loadReplWebview(core);
+    const codeStyle = () => w.els.entries.children.at(-1).querySelector('.code').style;
+    w.send({ type: 'eval', code: '\t(a)', result: {}, tabSize: 4 });
+    assert.strictEqual(codeStyle().tabSize, '4');
+    for (const tabSize of [0, 33, 2.5, '4', -1, null]) {
+        w.send({ type: 'eval', code: '\t(a)', result: {}, tabSize });
+        assert.strictEqual(codeStyle().tabSize, undefined, String(tabSize));
     }
 });
 
@@ -334,13 +349,6 @@ webviewTest('webview: history recalls multi-line input as typed', (core) => {
     w.key('Enter');
     assert.strictEqual(w.key('ArrowUp').defaultPrevented, true);
     assert.strictEqual(w.input.value, '(a\n\t  b)');
-});
-
-test('lineLeadBefore: the text before the offset on its own line', () => {
-    assert.strictEqual(core.lineLeadBefore('(a)', 0), '');
-    assert.strictEqual(core.lineLeadBefore('\n(a)', 0), '');
-    assert.strictEqual(core.lineLeadBefore('x\r\n(a)', 3), '');
-    assert.strictEqual(core.lineLeadBefore('x\r\n\t (b (a))', 8), '\t (b ');
 });
 
 function findChrome() {
@@ -377,10 +385,12 @@ function measureReplLayout(cases) {
             return xs;
         });
     };
-    for (const [name, data] of Object.entries(cases)) {
+    for (const [name, { width, ...data }] of Object.entries(cases)) {
         window.dispatchEvent(new MessageEvent('message', { data: { type: 'eval', result: {}, ...data } }));
         const entry = entries.lastElementChild;
+        if (width !== undefined) entry.style.width = `${width}px`;
         const code = entry.querySelector('.code');
+        const line = entry.firstElementChild;
         // Everything from the entry's start through the code: prompt, lead and code.
         const range = document.createRange();
         range.setStartBefore(entry.firstChild);
@@ -395,6 +405,9 @@ function measureReplLayout(cases) {
             selected: sel.toString(),
             x: lineXs(code),
             value: value && lineXs(value).map((xs) => xs[0]),
+            codeWidth: code.getBoundingClientRect().width,
+            lineWidth: line.getBoundingClientRect().width,
+            overflows: [code, line, entry].some((el) => el.scrollWidth > el.clientWidth),
         };
     }
     out.tabSizes = [getComputedStyle(document.getElementById('input')).tabSize,
@@ -438,6 +451,8 @@ webviewTest('webview layout: echoed code keeps its shape, output is not offset, 
         tab: { code: '(t\n\t(a\n        (a)' },
         lead: { code: '(foo\n            bar)', lead: '    (print ' },
         value: { code: '(v)', result: { value: 'a\nb' } },
+        tab4: { code: '(t\n\t(a\n    (a)', tabSize: 4 },
+        narrow: { code: '(+ 1 2)', prompt: `${'long_module_name_'.repeat(8)}.lpy`, width: 300 },
     };
     const r = chromeReplLayout(core, chromeBin, cases);
     const near = (a, b, what) => assert.ok(Math.abs(a - b) < 0.5, `${what}: ${a} vs ${b}`);
@@ -451,7 +466,11 @@ webviewTest('webview layout: echoed code keeps its shape, output is not offset, 
     near(r.lead.x[1][12], r.lead.x[0][1], 'lead restores the first line\'s document columns');
     near(r.value.value[0], r.value.entryLeft, 'output starts at the entry edge');
     near(r.value.value[1], r.value.entryLeft, 'output continuation lines too');
+    near(r.tab4.x[1][1], r.tab4.x[2][4], 'the editor\'s tab width applies');
+    assert.ok(r.narrow.codeWidth >= 0.45 * r.narrow.lineWidth,
+        `a long prompt leaves the code half the line: ${r.narrow.codeWidth} of ${r.narrow.lineWidth}`);
     for (const [name, c] of Object.entries(cases)) {
+        assert.strictEqual(r[name].overflows, false, `${name}: nothing overflows the entry`);
         assert.strictEqual(r[name].codeText, c.code, `${name}: .code text is the code`);
         assert.strictEqual(r[name].selected, c.code, `${name}: selecting the input line copies only the code`);
     }

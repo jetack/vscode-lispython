@@ -1318,21 +1318,12 @@ function scriptLiteral(value: unknown): string {
 }
 
 /**
- * The document text from the start of `offset`'s line up to `offset`: what an editor-sent
- * form's first line is missing next to its document-indented continuation lines.
- */
-export function lineLeadBefore(src: string, offset: number): string {
-    if (offset <= 0) { return ''; }
-    const lineStart = Math.max(src.lastIndexOf('\n', offset - 1), src.lastIndexOf('\r', offset - 1)) + 1;
-    return src.slice(lineStart, offset);
-}
-
-/**
  * The REPL panel: a scope header (click: Set REPL Scope), the entries, and an input line.
  * Webview → extension messages: `eval {code}`, `complete {prefix, requestId}`, `pickScope`,
- * `openFile {file, line}`. Extension → webview: `eval {code, result, prompt?, lead?}` (prompt
- * defaults to `repl`; `lead`, display-only, is lineLeadBefore of an editor-sent range, drawn
- * invisibly before the code), `clear` (entries only), `scope {label, title}`,
+ * `openFile {file, line}`. Extension → webview: `eval {code, result, prompt?, lead?, tabSize?}`
+ * (prompt defaults to `repl`; `lead` and `tabSize` are display-only and editor-sent only: the
+ * document text before the range on its line, drawn invisibly before multi-line code, and the
+ * editor's tab width, an integer 1..32), `clear` (entries only), `scope {label, title}`,
  * `completions {requestId, items, word?}` (`word`: the `complete` reply's raw field, untrusted;
  * the webview resolves it with nreplReplaceStart), `focusInput`.
  */
@@ -1383,8 +1374,11 @@ export function getReplHtml(
   }
   .entry { margin-bottom: 12px; border-bottom: 1px solid var(--vscode-editorGroup-border); padding-bottom: 8px; }
   #input, .code { tab-size: 8; }
-  .input-line { display: grid; grid-template-columns: auto minmax(0, 1fr); }
-  .input-line::before { content: attr(data-prompt); white-space: pre; color: var(--vscode-descriptionForeground); }
+  .input-line { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); }
+  .input-line::before {
+    content: attr(data-prompt); white-space: pre; overflow: hidden; text-overflow: ellipsis;
+    color: var(--vscode-descriptionForeground);
+  }
   .code { color: var(--vscode-textPreformat-foreground); white-space: pre-wrap; }
   .lead::before { content: attr(data-lead); visibility: hidden; white-space: pre; }
   .value { color: var(--vscode-debugTokenExpression-number); white-space: pre-wrap; }
@@ -1533,7 +1527,8 @@ export function getReplHtml(
     const div = document.createElement('div');
     div.className = 'entry';
 
-    const lead = typeof msg.lead === 'string' ? msg.lead : '';
+    // Single-line code has nothing to align the lead with; it would only push the code right.
+    const lead = typeof msg.lead === 'string' && code.includes('\\n') ? msg.lead : '';
     // The prompt and the lead are generated content: the code is its own grid column, so its
     // continuation lines line up under its first line, and a copy holds exactly the code.
     const html = '<div class="input-line" data-prompt="' + escapeHtml(prompt + '> ') + '"><div class="code">'
@@ -1556,6 +1551,10 @@ export function getReplHtml(
     }
 
     div.innerHTML = html + output.join('<br>');
+    // The editor's tab width; CSSOM, since the CSP refuses inline style attributes.
+    if (Number.isInteger(msg.tabSize) && msg.tabSize >= 1 && msg.tabSize <= 32) {
+      div.querySelector('.code').style.tabSize = String(msg.tabSize);
+    }
     entries.appendChild(div);
     div.scrollIntoView({ behavior: 'smooth' });
   });

@@ -12,7 +12,7 @@ import {
 import {
     chooseNreplHome, findNreplPortFor, nreplCompletionItems, type NreplCompletionItem, getReplHtml, makeNonce, NREPL_PORT_FILE,
     NreplConnectCancelled, checkServerIdEcho, NreplConnection, evalMessage, completeMessage, macroexpandMessage, nreplRequestOn, openFileRefusedMessage, openFileWarning, resolveActiveFile,
-    resolveOpenableFile, nreplFileOf, inlineResultText, markdownCodeBlock, lineLeadBefore,
+    resolveOpenableFile, nreplFileOf, inlineResultText, markdownCodeBlock,
     NreplServerSupervisor, panelCompleteMessage, panelEvalMessage, ReplScopeState, replScopeChoices,
     replPanelResult, type ReplPanelResult, NREPL_STDOUT_FIELD, NREPL_STDERR_FIELD, replScopeView, symbolPrefixStart, wordBoundaryRule, mergeCompletionResults, nreplReplaceStart,
 } from './nreplCore';
@@ -581,13 +581,32 @@ async function sendTextToRepl(text: string, editor?: vscode.TextEditor, range?: 
     if (!editor || !range) return;
     // The text and range describe this version; starting the server below can take a while.
     const version = editor.document.version;
-    const lead = lineLeadBefore(editor.document.getText(), range[0]);
+    const echo = editorEcho(editor, range[0]);
     if (!nreplConnected()) {
         await startNrepl();
     }
     if (nreplConnected()) {
-        evalAndShow(text, editor, range, version, lead);
+        evalAndShow(text, editor, range, version, echo);
     }
+}
+
+/** How the REPL panel draws code sent from an editor; display-only. */
+interface EditorEcho {
+    /** The document text before the range on its line, so a mid-line form keeps its columns. */
+    lead: string;
+    /** The editor's tab width, so tabs echo as wide as in the editor. */
+    tabSize?: number;
+}
+
+/** The echo of code starting at `offset` in `editor`, read from that one line, not the whole document. */
+function editorEcho(editor: vscode.TextEditor, offset: number): EditorEcho {
+    const doc = editor.document;
+    const pos = doc.positionAt(offset);
+    const { tabSize } = editor.options;
+    return {
+        lead: doc.lineAt(pos.line).text.slice(0, pos.character),
+        tabSize: typeof tabSize === 'number' ? tabSize : undefined,
+    };
 }
 
 function flashRange(editor: vscode.TextEditor, range: [number, number]): void {
@@ -693,8 +712,7 @@ function workspaceFileRoots(): string[] {
 
 /**
  * `prompt` names the scope of a panel-typed entry, or `macroexpand`; editor evals leave it out and show `repl`.
- * `lead` is lineLeadBefore of an editor-sent range (display-only, so a form sent from mid-line keeps
- * its shape); panel input and load-file have none.
+ * `echo` is editorEcho of an editor-sent range; panel input and load-file have none.
  * Callers pass the whole nREPL reply (or an override of it); this is the one place that picks the
  * fields the webview renders, so a new reply field is one edit here and one in the webview script.
  */
@@ -702,14 +720,15 @@ function appendToReplPanel(
     code: string,
     reply: ReplPanelResult,
     prompt?: string,
-    lead?: string,
+    echo?: EditorEcho,
 ): void {
     const result = replPanelResult(reply);
     const panel = getOrCreateReplPanel();
     panel.webview.postMessage({
         type: 'eval', code, result,
         ...(prompt === undefined ? {} : { prompt }),
-        ...(lead ? { lead } : {}),
+        ...(echo?.lead ? { lead: echo.lead } : {}),
+        ...(echo?.tabSize === undefined ? {} : { tabSize: echo.tabSize }),
     });
 }
 
@@ -953,13 +972,13 @@ function clearResultDecoration(): void {
 let evalGeneration = 0;
 
 async function evalAndShow(
-    code: string, editor: vscode.TextEditor, range: [number, number], version: number, lead: string,
+    code: string, editor: vscode.TextEditor, range: [number, number], version: number, echo: EditorEcho,
 ): Promise<void> {
     try {
         const generation = ++evalGeneration;
         clearResultDecoration();
         const result = await nreplEval(code, editor.document, range);
-        appendToReplPanel(code, result, undefined, lead);
+        appendToReplPanel(code, result, undefined, echo);
 
         // A late reply belongs to the code as it was sent: once the document was edited, another
         // editor took focus or a newer eval started, decorating would pin a stale result.
@@ -1085,6 +1104,7 @@ async function macroexpand(): Promise<void> {
     }
 
     const code = src.slice(range[0], range[1]);
+    const echo = editorEcho(editor, range[0]);
     flashRange(editor, range);
 
     // Auto-start nREPL if not connected
@@ -1101,7 +1121,7 @@ async function macroexpand(): Promise<void> {
         appendToReplPanel(code, {
             value: result.expansion,
             error: result.error,
-        }, 'macroexpand', lineLeadBefore(src, range[0]));
+        }, 'macroexpand', echo);
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         vscode.window.showErrorMessage(`nREPL macroexpand failed: ${msg}`);
