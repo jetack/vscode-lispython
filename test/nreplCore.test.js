@@ -323,7 +323,7 @@ webviewTest('webview: lead is drawn only for multi-line code and when a string, 
     const w = loadReplWebview(core);
     w.send({ type: 'eval', code: '(a\n b)', result: {}, lead: '  "><b>(' });
     assert.ok(w.els.entries.children.at(-1).innerHTML.includes(
-        '<div class="code"><span class="lead" data-lead="  &quot;&gt;&lt;b&gt;("></span>(a\n b)</div>'));
+        '<div class="code has-lead"><span class="lead" data-lead="  &quot;&gt;&lt;b&gt;("></span>(a\n b)</div>'));
     for (const lead of [7, { x: 1 }, '']) {
         w.send({ type: 'eval', code: '(a\n b)', result: {}, lead });
         assert.ok(w.els.entries.children.at(-1).innerHTML.includes('<div class="code">(a\n b)</div>'), String(lead));
@@ -407,9 +407,12 @@ function measureReplLayout(cases) {
             value: value && lineXs(value).map((xs) => xs[0]),
             codeWidth: code.getBoundingClientRect().width,
             lineWidth: line.getBoundingClientRect().width,
-            overflows: [code, line, entry].some((el) => el.scrollWidth > el.clientWidth),
+            overflows: [line, entry].some((el) => el.scrollWidth > el.clientWidth),
+            codeOverflows: code.scrollWidth > code.clientWidth,
+            codeScrollLeft: code.scrollLeft,
         };
     }
+    out.entriesOverflow = entries.scrollWidth > entries.clientWidth;
     out.tabSizes = [getComputedStyle(document.getElementById('input')).tabSize,
         getComputedStyle(entries.querySelector('.code')).tabSize];
     document.body.setAttribute('data-layout', encodeURIComponent(JSON.stringify(out)));
@@ -453,6 +456,8 @@ webviewTest('webview layout: echoed code keeps its shape, output is not offset, 
         value: { code: '(v)', result: { value: 'a\nb' } },
         tab4: { code: '(t\n\t(a\n    (a)', tabSize: 4 },
         narrow: { code: '(+ 1 2)', prompt: `${'long_module_name_'.repeat(8)}.lpy`, width: 300 },
+        // Doc shape: a 120-column lead, `(foo` at column 120, `bar` under `foo` at column 121.
+        longLead: { code: `(foo\n${' '.repeat(121)}bar)`, lead: `(${'x'.repeat(118)} `, width: 300 },
     };
     const r = chromeReplLayout(core, chromeBin, cases);
     const near = (a, b, what) => assert.ok(Math.abs(a - b) < 0.5, `${what}: ${a} vs ${b}`);
@@ -469,8 +474,13 @@ webviewTest('webview layout: echoed code keeps its shape, output is not offset, 
     near(r.tab4.x[1][1], r.tab4.x[2][4], 'the editor\'s tab width applies');
     assert.ok(r.narrow.codeWidth >= 0.45 * r.narrow.lineWidth,
         `a long prompt leaves the code half the line: ${r.narrow.codeWidth} of ${r.narrow.lineWidth}`);
+    assert.strictEqual(r.longLead.codeScrollLeft, 0);
+    near(r.longLead.x[1][121], r.longLead.x[0][1], 'a long lead stays on the first line and keeps the shape');
+    assert.strictEqual(r.longLead.codeOverflows, true, 'a form with a lead scrolls inside its column');
+    assert.strictEqual(r.entriesOverflow, false, 'the entries never scroll sideways');
     for (const [name, c] of Object.entries(cases)) {
         assert.strictEqual(r[name].overflows, false, `${name}: nothing overflows the entry`);
+        if (c.lead === undefined) assert.strictEqual(r[name].codeOverflows, false, `${name}: code wraps in its column`);
         assert.strictEqual(r[name].codeText, c.code, `${name}: .code text is the code`);
         assert.strictEqual(r[name].selected, c.code, `${name}: selecting the input line copies only the code`);
     }

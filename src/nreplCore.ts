@@ -1381,6 +1381,9 @@ export function getReplHtml(
   }
   .code { color: var(--vscode-textPreformat-foreground); white-space: pre-wrap; }
   .lead::before { content: attr(data-lead); visibility: hidden; white-space: pre; }
+  /* Wrapping would break the lead from the first line (or spill an unbreakable lead out of the
+     column); a form with a lead scrolls inside its own column instead. */
+  .code.has-lead { white-space: pre; overflow-x: auto; }
   .value { color: var(--vscode-debugTokenExpression-number); white-space: pre-wrap; }
   .stdout { color: var(--vscode-terminal-ansiGreen); white-space: pre-wrap; }
   .stderr { color: var(--vscode-terminal-ansiYellow); white-space: pre-wrap; }
@@ -1531,8 +1534,9 @@ export function getReplHtml(
     const lead = typeof msg.lead === 'string' && code.includes('\\n') ? msg.lead : '';
     // The prompt and the lead are generated content: the code is its own grid column, so its
     // continuation lines line up under its first line, and a copy holds exactly the code.
-    const html = '<div class="input-line" data-prompt="' + escapeHtml(prompt + '> ') + '"><div class="code">'
-      + (lead === '' ? '' : '<span class="lead" data-lead="' + escapeHtml(lead) + '"></span>')
+    const html = '<div class="input-line" data-prompt="' + escapeHtml(prompt + '> ') + '">'
+      + (lead === '' ? '<div class="code">'
+        : '<div class="code has-lead"><span class="lead" data-lead="' + escapeHtml(lead) + '"></span>')
       + escapeHtml(code) + '</div></div>';
 
     const output = [];
