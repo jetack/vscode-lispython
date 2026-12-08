@@ -84,8 +84,9 @@ const BACKEND_PROBE_STATES = ['installed', 'missing', 'outdated', 'unknown', 'un
 /**
  * `unsupported`: the lispython predates the backend selector (no `lispy.lsp.backend`, or one
  * without `BACKENDS`/`backend_argv`), so its server ignores `initializationOptions.backend`.
- * `outdated`: the backend is missing and the lispython predates ty becoming the default, so its
- * extras are not LSP_BACKEND_EXTRAS (`lsp` installs basedpyright there).
+ * `outdated`: the backend is missing and the lispython predates ty becoming the default. Some of
+ * its extras differ from LSP_BACKEND_EXTRAS (`lsp` installs basedpyright there), so every backend
+ * is installed by reinstalling lispython from its repository, one rule.
  */
 export type BackendProbeResult = typeof BACKEND_PROBE_STATES[number];
 
@@ -147,33 +148,27 @@ export function backendProblem(
 ): BackendProblem | undefined {
     const consequence = 'so the server runs with Python type checking, completion and hover off.';
     const extra = isLspBackend(name) ? LSP_BACKEND_EXTRAS[name] : undefined;
+    const notInstalled = `the Python backend "${name}" is not installed for ${pythonPath}, ${consequence}`;
+    const unknown = `the lispython at ${pythonPath} does not know the Python backend "${name}", ${consequence}`;
+    const withCommand = (text: string, fromRepository: boolean): BackendProblem => {
+        const installCommand = lispythonInstallCommand(pythonPath, extra, { fromRepository, platform });
+        return { message: `LisPython LSP: ${text} ${installCommand}`, installCommand };
+    };
     if (result === 'unsupported') {
         // No PyPI release has the backend selector yet, so the command installs the repository's.
-        const installCommand = lispythonInstallCommand(pythonPath, extra, { fromRepository: true, platform });
-        return {
-            message: `LisPython LSP: the lispython at ${pythonPath} has no Python backend selector, ` +
-                `so the server ignores "${name}". Install lispython from its repository with: ${installCommand}`,
-            installCommand,
-        };
+        return withCommand(`the lispython at ${pythonPath} has no Python backend selector, ` +
+            `so the server ignores "${name}". Install lispython from its repository with:`, true);
     }
-    if ((result === 'missing' || result === 'outdated') && extra) {
+    if (result === 'installed') return undefined;
+    if (!extra) {
+        return { message: `LisPython LSP: ${unknown} Pick one of ${LSP_BACKENDS.join(', ')}, or upgrade lispython.` };
+    }
+    if (result === 'missing') return withCommand(`${notInstalled} Install it with:`, false);
+    if (result === 'outdated') {
         // An outdated lispython's extras name other packages, so replace it before using one.
-        const fromRepository = result === 'outdated';
-        const installCommand = lispythonInstallCommand(pythonPath, extra, { fromRepository, platform });
-        const remedy = fromRepository
-            ? 'The extras of this lispython predate ty becoming the default; reinstall it from its repository with:'
-            : 'Install it with:';
-        return {
-            message: `LisPython LSP: the Python backend "${name}" is not installed for ${pythonPath}, ` +
-                `${consequence} ${remedy} ${installCommand}`,
-            installCommand,
-        };
+        return withCommand(`${notInstalled} The extras of this lispython predate ty becoming the default; ` +
+            'reinstall it from its repository with:', true);
     }
-    if (result === 'unknown' || result === 'missing' || result === 'outdated') {
-        return {
-            message: `LisPython LSP: the lispython at ${pythonPath} does not know the Python backend "${name}", ` +
-                `${consequence} Pick one of ${LSP_BACKENDS.join(', ')}, or upgrade lispython.`,
-        };
-    }
-    return undefined;
+    // A backend the extension knows and this lispython does not: its selector predates it.
+    return withCommand(`${unknown} Reinstall it from its repository with:`, true);
 }

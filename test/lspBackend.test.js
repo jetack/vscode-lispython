@@ -309,20 +309,32 @@ test('a named backend the interpreter lacks warns with its install command', { s
     }
 });
 
-test('a missing backend on a pre-ty-default lispython reinstalls it from the repository', { skip: needsPython }, async () => {
-    const fake = makeFakePython({ installed: ['basedpyright'], defaultBackends: ['basedpyright', 'pyrefly'] });
-    const ext = await activateWith(
-        { 'lsp.pythonPath': fake.python, 'lsp.backend': 'ty' },
-        { warningChoice: (_m, items) => items.find((i) => /copy/i.test(i)) },
-    );
-    try {
-        const copied = await waitFor(() => ext.clipboard[0], 'clipboard');
-        runInShell(copied);
-        // Its `lsp` extra installs basedpyright, so a plain install would not bring ty.
-        assert.deepStrictEqual(fake.pipArgs(),
-            ['install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
-    } finally {
-        await ext.stop();
+test('a pre-ty-default lispython that cannot run ty is reinstalled from the repository', { skip: needsPython }, async () => {
+    const cases = [
+        // Knows ty but lacks it; its `lsp` extra installs basedpyright, so a plain install would not bring ty.
+        makeFakePython({ installed: ['basedpyright'], defaultBackends: ['basedpyright', 'pyrefly'] }),
+        // A selector from before ty: ty is not among its BACKENDS.
+        makeFakePython({
+            backendModule: 'BACKENDS = {"basedpyright": None, "pyrefly": None}\n' +
+                'def backend_argv(name):\n    return None\n',
+        }),
+    ];
+    for (const fake of cases) {
+        const ext = await activateWith(
+            { 'lsp.pythonPath': fake.python, 'lsp.backend': 'ty' },
+            { warningChoice: (_m, items) => items.find((i) => /copy/i.test(i)) },
+        );
+        try {
+            const w = await waitFor(() => ext.warnings.find((x) => /"ty"/.test(x.msg)), 'reinstall warning');
+            assert.match(w.msg, /reinstall it from its repository/i);
+            const copied = await waitFor(() => ext.clipboard[0], 'clipboard');
+            assert.ok(w.msg.includes(copied), `warning does not name the copied command: ${w.msg}`);
+            runInShell(copied);
+            assert.deepStrictEqual(fake.pipArgs(),
+                ['install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
+        } finally {
+            await ext.stop();
+        }
     }
 });
 
