@@ -1320,8 +1320,10 @@ function scriptLiteral(value: unknown): string {
 /**
  * The REPL panel: a scope header (click: Set REPL Scope), the entries, and an input line.
  * Webview → extension messages: `eval {code}`, `complete {prefix, requestId}`, `pickScope`,
- * `openFile {file, line}`. Extension → webview: `eval {code, result, prompt?}` (prompt
- * defaults to `repl`), `clear` (entries only), `scope {label, title}`,
+ * `openFile {file, line}`. Extension → webview: `eval {code, result, prompt?, lead?, tabSize?}`
+ * (prompt defaults to `repl`; `lead` and `tabSize` are display-only and editor-sent only: the
+ * document text before the range on its line, drawn invisibly before multi-line code, and the
+ * editor's tab width, an integer 1..32), `clear` (entries only), `scope {label, title}`,
  * `completions {requestId, items, word?}` (`word`: the `complete` reply's raw field, untrusted;
  * the webview resolves it with nreplReplaceStart), `focusInput`.
  */
@@ -1371,8 +1373,17 @@ export function getReplHtml(
     max-height: 6em; overflow-y: auto;
   }
   .entry { margin-bottom: 12px; border-bottom: 1px solid var(--vscode-editorGroup-border); padding-bottom: 8px; }
+  #input, .code { tab-size: 8; }
+  .input-line { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); }
+  .input-line::before {
+    content: attr(data-prompt); white-space: pre; overflow: hidden; text-overflow: ellipsis;
+    color: var(--vscode-descriptionForeground);
+  }
   .code { color: var(--vscode-textPreformat-foreground); white-space: pre-wrap; }
-  .prompt { color: var(--vscode-descriptionForeground); }
+  .lead::before { content: attr(data-lead); visibility: hidden; white-space: pre; }
+  /* Wrapping would break the lead from the first line (or spill an unbreakable lead out of the
+     column); a form with a lead scrolls inside its own column instead. */
+  .code.has-lead { white-space: pre; overflow-x: auto; }
   .value { color: var(--vscode-debugTokenExpression-number); white-space: pre-wrap; }
   .stdout { color: var(--vscode-terminal-ansiGreen); white-space: pre-wrap; }
   .stderr { color: var(--vscode-terminal-ansiYellow); white-space: pre-wrap; }
@@ -1519,23 +1530,35 @@ export function getReplHtml(
     const div = document.createElement('div');
     div.className = 'entry';
 
-    let html = '<span class="prompt">' + escapeHtml(prompt) + '&gt; </span><span class="code">' + escapeHtml(code) + '</span>';
+    // Single-line code has nothing to align the lead with; it would only push the code right.
+    const lead = typeof msg.lead === 'string' && code.includes('\\n') ? msg.lead : '';
+    // The prompt and the lead are generated content: the code is its own grid column, so its
+    // continuation lines line up under its first line, and a copy holds exactly the code.
+    const html = '<div class="input-line" data-prompt="' + escapeHtml(prompt + '> ') + '">'
+      + (lead === '' ? '<div class="code">'
+        : '<div class="code has-lead"><span class="lead" data-lead="' + escapeHtml(lead) + '"></span>')
+      + escapeHtml(code) + '</div></div>';
 
+    const output = [];
     const stdoutText = result[${scriptLiteral(NREPL_STDOUT_FIELD)}];
     const stderrText = result[${scriptLiteral(NREPL_STDERR_FIELD)}];
     if (stdoutText) {
-      html += '<br><span class="stdout">' + escapeHtml(stdoutText.replace(/\\n$/, '')) + '</span>';
+      output.push('<span class="stdout">' + escapeHtml(stdoutText.replace(/\\n$/, '')) + '</span>');
     }
     if (stderrText) {
-      html += '<br><span class="stderr">' + escapeHtml(stderrText.replace(/\\n$/, '')) + '</span>';
+      output.push('<span class="stderr">' + escapeHtml(stderrText.replace(/\\n$/, '')) + '</span>');
     }
     if (result.error) {
-      html += '<br><span class="error">' + linkifyErrors(result.error) + '</span>';
+      output.push('<span class="error">' + linkifyErrors(result.error) + '</span>');
     } else if (result.value && result.value !== 'None') {
-      html += '<br><span class="value">' + escapeHtml(result.value) + '</span>';
+      output.push('<span class="value">' + escapeHtml(result.value) + '</span>');
     }
 
-    div.innerHTML = html;
+    div.innerHTML = html + output.join('<br>');
+    // The editor's tab width; CSSOM, since the CSP refuses inline style attributes.
+    if (Number.isInteger(msg.tabSize) && msg.tabSize >= 1 && msg.tabSize <= 32) {
+      div.querySelector('.code').style.tabSize = String(msg.tabSize);
+    }
     entries.appendChild(div);
     div.scrollIntoView({ behavior: 'smooth' });
   });
