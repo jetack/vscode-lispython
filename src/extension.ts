@@ -16,8 +16,14 @@ import {
     NreplServerSupervisor, panelCompleteMessage, panelEvalMessage, ReplScopeState, replScopeChoices,
     replPanelResult, type ReplPanelResult, NREPL_STDOUT_FIELD, NREPL_STDERR_FIELD, replScopeView, symbolPrefixStart, wordBoundaryRule, mergeCompletionResults, nreplReplaceStart,
 } from './nreplCore';
+import {
+    backendInstallCommand, backendProbeArgs, backendProblemMessage, isLspBackend, lspInitializationOptions,
+    parseBackendProbe, shouldProbeBackend,
+} from './lspBackend';
 
 let client: LanguageClient | undefined;
+// Bumped by every server start, so a backend probe of an earlier server stays silent.
+let lspGeneration = 0;
 let statusBarItem: vscode.StatusBarItem;
 
 // ---------------------------------------------------------------------------
@@ -208,9 +214,11 @@ async function selectPythonPath(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function startLspServer(): Promise<void> {
+    const generation = ++lspGeneration;
     const config = vscode.workspace.getConfiguration('lispython');
     const serverCommand = config.get<string>('lsp.pythonPath', 'python3');
     const serverArgs = ['-m', 'lispy.lsp'];
+    const backend = config.get<string>('lsp.backend', 'auto');
 
     // Probe first — fail fast with a clear message instead of crash-looping
     const probe = await probePython(serverCommand);
@@ -233,6 +241,7 @@ async function startLspServer(): Promise<void> {
 
     const clientOptions: LanguageClientOptions = {
         documentSelector: [{ scheme: 'file', language: 'lispython' }],
+        initializationOptions: lspInitializationOptions(backend),
         synchronize: {
             fileEvents: vscode.workspace.createFileSystemWatcher('**/*.lpy'),
         },
@@ -272,7 +281,53 @@ async function startLspServer(): Promise<void> {
         clientOptions,
     );
 
+    if (shouldProbeBackend(backend)) {
+        void warnIfBackendMissing(serverCommand, backend, generation);
+    }
     await client.start();
+}
+
+/**
+ * Warns when the named backend cannot run under `pythonPath`, asking the interpreter with the
+ * server's own discovery. Runs beside the server start, never blocking it. Only a definitive
+ * answer warns: a probe that fails (an older lispython without `backend_argv`, a timeout) is
+ * logged, never reported as a missing backend.
+ */
+async function warnIfBackendMissing(pythonPath: string, backend: string, generation: number): Promise<void> {
+    // Same command, env and cwd as the server spawn (serverOptions sets neither, so defaults).
+    const outcome = await new Promise<{ stdout: string; error?: Error }>((resolve) => {
+        execFile(pythonPath, backendProbeArgs(backend), { timeout: 10000 }, (err, stdout) => {
+            resolve({ stdout: String(stdout), error: err ?? undefined });
+        });
+    });
+    if (generation !== lspGeneration) return;
+    const result = outcome.error ? undefined : parseBackendProbe(outcome.stdout);
+    if (!result) {
+        const why = outcome.error ? outcome.error.message : 'no answer';
+        client?.outputChannel.appendLine(`Could not check whether the Python backend "${backend}" is installed: ${why}`);
+        return;
+    }
+    const message = backendProblemMessage(backend, pythonPath, result);
+    if (!message) return;
+    const copy = 'Copy Install Command';
+    const pick = 'Select Interpreter';
+    const buttons = result === 'missing' && isLspBackend(backend) ? [copy, pick] : [pick];
+    const choice = await vscode.window.showWarningMessage(message, ...buttons);
+    if (choice === copy && isLspBackend(backend)) {
+        await vscode.env.clipboard.writeText(backendInstallCommand(backend));
+    } else if (choice === pick) {
+        vscode.commands.executeCommand('lispython.selectPythonPath');
+    }
+}
+
+/** The warning shown when the server cannot start, offering to pick another interpreter. */
+async function showLspStartWarning(err: unknown): Promise<void> {
+    const msg = err instanceof Error ? err.message : String(err);
+    const pick = 'Select Interpreter';
+    const choice = await vscode.window.showWarningMessage(`LisPython LSP: ${msg}`, pick);
+    if (choice === pick) {
+        vscode.commands.executeCommand('lispython.selectPythonPath');
+    }
 }
 
 async function stopLspServer(): Promise<void> {
@@ -282,10 +337,17 @@ async function stopLspServer(): Promise<void> {
     }
 }
 
-async function restartLspServer(): Promise<void> {
-    await stopLspServer();
-    await startLspServer();
-    vscode.window.showInformationMessage('LisPython LSP server restarted.');
+let lspRestarts: Promise<void> = Promise.resolve();
+
+// Restarts run one at a time, so two quick setting changes never interleave a stop and a start.
+function restartLspServer(): Promise<void> {
+    const restart = lspRestarts.then(async () => {
+        await stopLspServer();
+        await startLspServer();
+        vscode.window.showInformationMessage('LisPython LSP server restarted.');
+    });
+    lspRestarts = restart.catch(() => undefined);
+    return restart;
 }
 
 // ---------------------------------------------------------------------------
@@ -1366,6 +1428,10 @@ export async function activate(context: vscode.ExtensionContext) {
             if (e.affectsConfiguration('lispython.lsp.pythonPath')) {
                 updateStatusBar();
             }
+            if (e.affectsConfiguration('lispython.lsp.backend')) {
+                // The server reads its backend once, at initialize.
+                restartLspServer().catch(showLspStartWarning);
+            }
         })
     );
 
@@ -1373,15 +1439,7 @@ export async function activate(context: vscode.ExtensionContext) {
     try {
         await startLspServer();
     } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const pick = 'Select Interpreter';
-        const choice = await vscode.window.showWarningMessage(
-            `LisPython LSP: ${msg}`,
-            pick,
-        );
-        if (choice === pick) {
-            vscode.commands.executeCommand('lispython.selectPythonPath');
-        }
+        await showLspStartWarning(err);
     }
 }
 

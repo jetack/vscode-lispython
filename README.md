@@ -52,6 +52,12 @@ The REPL panel has an input line: Enter evaluates it in the scope shown in the p
 | Setting | Default | Description |
 |---|---|---|
 | `lispython.lsp.pythonPath` | `python3` | Path to the Python interpreter that has lispython installed |
+| `lispython.lsp.backend` | `auto` | Python type checker the language server runs: `auto`, `basedpyright`, `pyrefly`, `ty` or `off` |
+| `lispython.lpyPath` | `""` | Path to the `lpy` executable used by `Run File` and the REPL; empty looks next to the selected Python interpreter, then on PATH |
+
+### Python backend
+
+The language server runs a Python type checker over the compiled code for Python type checking, completion and hover. `auto` lets the server pick: basedpyright when installed, else pyrefly when installed, else none. ty runs only when named. Install a backend into the interpreter's environment with its extra: `pip install "lispython[lsp]"` (basedpyright), `pip install "lispython[lsp-pyrefly]"` (pyrefly) or `pip install "lispython[lsp-ty]"` (ty). When the named backend is not installed for the selected interpreter, the server runs with those features off and the extension shows a warning with the install command. Changing the setting restarts the server.
 
 ## Development
 
