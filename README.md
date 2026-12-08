@@ -57,7 +57,11 @@ The REPL panel has an input line: Enter evaluates it in the scope shown in the p
 
 ### Python backend
 
-The language server runs a Python type checker over the compiled code for Python type checking, completion and hover. `auto` lets the server pick: basedpyright when installed, else pyrefly when installed, else none. ty runs only when named. Install a backend into the interpreter's environment with its extra: `pip install "lispython[lsp]"` (basedpyright), `pip install "lispython[lsp-pyrefly]"` (pyrefly) or `pip install "lispython[lsp-ty]"` (ty). When the named backend is not installed for the selected interpreter, the server runs with those features off and the extension shows a warning with the install command. Changing the setting restarts the server.
+The language server runs a Python type checker over the compiled code for Python type checking, completion and hover. `auto` lets the server pick: basedpyright when installed, else pyrefly when installed, else none. ty runs only when named. Changing the setting restarts the server.
+
+Choosing a backend needs a lispython release after 0.6.0. lispython 0.6.0, the latest on PyPI, has no Python backend and ignores this setting; until a newer release is published, install lispython from its [repository](https://github.com/jetack/lispython). When the selected interpreter's lispython is too old for a named backend, the extension warns and offers the upgrade command.
+
+Install a backend into the selected interpreter's environment with its extra, running pip through that interpreter so it lands in the same environment: `<python> -m pip install "lispython[lsp]"` (basedpyright), `"lispython[lsp-pyrefly]"` (pyrefly) or `"lispython[lsp-ty]"` (ty), where `<python>` is `lispython.lsp.pythonPath`. When the named backend is not installed for the selected interpreter, the server runs with those features off and the extension shows a warning with that command, built for the selected interpreter.
 
 ## Development
 

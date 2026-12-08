@@ -17,8 +17,7 @@ import {
     replPanelResult, type ReplPanelResult, NREPL_STDOUT_FIELD, NREPL_STDERR_FIELD, replScopeView, symbolPrefixStart, wordBoundaryRule, mergeCompletionResults, nreplReplaceStart,
 } from './nreplCore';
 import {
-    backendInstallCommand, backendProbeArgs, backendProblemMessage, isLspBackend, lspInitializationOptions,
-    parseBackendProbe, shouldProbeBackend,
+    backendProbeArgs, backendProblem, lspInitializationOptions, parseBackendProbe, shouldProbeBackend,
 } from './lspBackend';
 
 let client: LanguageClient | undefined;
@@ -78,13 +77,30 @@ function findPythonCandidates(): Promise<PythonInfo[]> {
         }
     }
 
-    // Probe each candidate
+    // Probe each candidate where the server would run, so a relative path means the same thing
+    const cwd = lspWorkingDir();
     return Promise.all(
-        [...candidates].map((pythonPath) => probePython(pythonPath))
+        [...candidates].map((pythonPath) => probePython(pythonPath, cwd))
     ).then((results) => results.filter((r): r is PythonInfo => r !== null));
 }
 
-function probePython(pythonPath: string): Promise<PythonInfo | null> {
+/**
+ * The one working directory for everything run with the LSP's interpreter: the server and both
+ * probes. This is vscode-languageclient's own default for the server (the first workspace folder
+ * when it is a local directory, else the extension host's), resolved here because `execFile`
+ * has no such default and a probe in another directory can find a different `lispy` or interpreter.
+ */
+function lspWorkingDir(): string | undefined {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder || folder.uri.scheme !== 'file') return undefined;
+    try {
+        return fs.statSync(folder.uri.fsPath).isDirectory() ? folder.uri.fsPath : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function probePython(pythonPath: string, cwd: string | undefined): Promise<PythonInfo | null> {
     return new Promise((resolve) => {
         const script = `
 import sys
@@ -99,7 +115,7 @@ print(f"{v}|{has_lispy}")
         execFile(
             pythonPath,
             ['-c', script],
-            { timeout: 5000 },
+            { timeout: 5000, cwd },
             (err, stdout) => {
                 if (err) {
                     resolve(null);
@@ -213,15 +229,44 @@ async function selectPythonPath(): Promise<void> {
 // LSP client lifecycle
 // ---------------------------------------------------------------------------
 
-async function startLspServer(): Promise<void> {
+let lspLifecycle: Promise<void> = Promise.resolve();
+
+// Every start, stop and restart of the server runs on this one queue, one step at a time. A step
+// run beside another sees its half-done state: a setting change during activation's interpreter
+// probe would find no client to stop and start a second server, and both starts assign `client`,
+// leaving one server untracked. Only the queued wrappers below call launch/shutdown.
+function onLspLifecycle(step: () => Promise<void>): Promise<void> {
+    const run = lspLifecycle.then(step);
+    lspLifecycle = run.catch(() => undefined);
+    return run;
+}
+
+function startLspServer(): Promise<void> {
+    return onLspLifecycle(launchLspClient);
+}
+
+function stopLspServer(): Promise<void> {
+    return onLspLifecycle(shutdownLspClient);
+}
+
+function restartLspServer(): Promise<void> {
+    return onLspLifecycle(async () => {
+        await shutdownLspClient();
+        await launchLspClient();
+        vscode.window.showInformationMessage('LisPython LSP server restarted.');
+    });
+}
+
+async function launchLspClient(): Promise<void> {
     const generation = ++lspGeneration;
     const config = vscode.workspace.getConfiguration('lispython');
     const serverCommand = config.get<string>('lsp.pythonPath', 'python3');
     const serverArgs = ['-m', 'lispy.lsp'];
     const backend = config.get<string>('lsp.backend', 'auto');
+    const cwd = lspWorkingDir();
 
     // Probe first — fail fast with a clear message instead of crash-looping
-    const probe = await probePython(serverCommand);
+    const probe = await probePython(serverCommand, cwd);
     if (!probe) {
         throw new Error(
             `Cannot run '${serverCommand}'. Click the status bar or run "LisPython: Select Python Interpreter".`
@@ -237,6 +282,7 @@ async function startLspServer(): Promise<void> {
     const serverOptions: ServerOptions = {
         command: serverCommand,
         args: serverArgs,
+        options: { cwd },
     };
 
     const clientOptions: LanguageClientOptions = {
@@ -282,21 +328,30 @@ async function startLspServer(): Promise<void> {
     );
 
     if (shouldProbeBackend(backend)) {
-        void warnIfBackendMissing(serverCommand, backend, generation);
+        void warnIfBackendMissing(serverCommand, backend, cwd, generation);
     }
     await client.start();
+}
+
+async function shutdownLspClient(): Promise<void> {
+    if (client) {
+        await client.stop();
+        client = undefined;
+    }
 }
 
 /**
  * Warns when the named backend cannot run under `pythonPath`, asking the interpreter with the
  * server's own discovery. Runs beside the server start, never blocking it. Only a definitive
- * answer warns: a probe that fails (an older lispython without `backend_argv`, a timeout) is
- * logged, never reported as a missing backend.
+ * answer warns: a probe that fails (an import error, a timeout) is logged, never reported as a
+ * missing backend. Every answer is logged, before any warning.
  */
-async function warnIfBackendMissing(pythonPath: string, backend: string, generation: number): Promise<void> {
-    // Same command, env and cwd as the server spawn (serverOptions sets neither, so defaults).
+async function warnIfBackendMissing(
+    pythonPath: string, backend: string, cwd: string | undefined, generation: number,
+): Promise<void> {
+    // Same command, env and cwd as the server spawn.
     const outcome = await new Promise<{ stdout: string; error?: Error }>((resolve) => {
-        execFile(pythonPath, backendProbeArgs(backend), { timeout: 10000 }, (err, stdout) => {
+        execFile(pythonPath, backendProbeArgs(backend), { timeout: 10000, cwd }, (err, stdout) => {
             resolve({ stdout: String(stdout), error: err ?? undefined });
         });
     });
@@ -307,14 +362,15 @@ async function warnIfBackendMissing(pythonPath: string, backend: string, generat
         client?.outputChannel.appendLine(`Could not check whether the Python backend "${backend}" is installed: ${why}`);
         return;
     }
-    const message = backendProblemMessage(backend, pythonPath, result);
-    if (!message) return;
+    client?.outputChannel.appendLine(`Python backend "${backend}" for ${pythonPath}: ${result}`);
+    const problem = backendProblem(backend, pythonPath, result);
+    if (!problem) return;
     const copy = 'Copy Install Command';
     const pick = 'Select Interpreter';
-    const buttons = result === 'missing' && isLspBackend(backend) ? [copy, pick] : [pick];
-    const choice = await vscode.window.showWarningMessage(message, ...buttons);
-    if (choice === copy && isLspBackend(backend)) {
-        await vscode.env.clipboard.writeText(backendInstallCommand(backend));
+    const buttons = problem.installCommand ? [copy, pick] : [pick];
+    const choice = await vscode.window.showWarningMessage(problem.message, ...buttons);
+    if (choice === copy && problem.installCommand) {
+        await vscode.env.clipboard.writeText(problem.installCommand);
     } else if (choice === pick) {
         vscode.commands.executeCommand('lispython.selectPythonPath');
     }
@@ -328,26 +384,6 @@ async function showLspStartWarning(err: unknown): Promise<void> {
     if (choice === pick) {
         vscode.commands.executeCommand('lispython.selectPythonPath');
     }
-}
-
-async function stopLspServer(): Promise<void> {
-    if (client) {
-        await client.stop();
-        client = undefined;
-    }
-}
-
-let lspRestarts: Promise<void> = Promise.resolve();
-
-// Restarts run one at a time, so two quick setting changes never interleave a stop and a start.
-function restartLspServer(): Promise<void> {
-    const restart = lspRestarts.then(async () => {
-        await stopLspServer();
-        await startLspServer();
-        vscode.window.showInformationMessage('LisPython LSP server restarted.');
-    });
-    lspRestarts = restart.catch(() => undefined);
-    return restart;
 }
 
 // ---------------------------------------------------------------------------
