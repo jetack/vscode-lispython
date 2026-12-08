@@ -7,6 +7,26 @@ const net = require('net');
 const core = require('../out-test/nreplCore');
 const { findLispython } = require('./lispython');
 
+test('inlineResultText summarises a multi-line value and keeps the full text', () => {
+    const numpy = 'array([[ 0,  1,  2,  3],\n       [ 4,  5,  6,  7],\n       [ 8,  9, 10, 11]])';
+    assert.deepStrictEqual(core.inlineResultText(numpy), {
+        inline: 'array([[ 0,  1,  2,  3], … (+2 lines)',
+        full: numpy,
+    });
+    assert.deepStrictEqual(core.inlineResultText('42'), { inline: '42' });
+    assert.deepStrictEqual(core.inlineResultText('42\n\n'), { inline: '42' });
+    assert.deepStrictEqual(core.inlineResultText('a\r\nb'), { inline: 'a … (+1 lines)', full: 'a\nb' });
+});
+
+test('markdownCodeBlock fence outgrows backticks inside the text', () => {
+    const text = 'before\n```\nescaped?\n```\nafter';
+    const block = core.markdownCodeBlock(text);
+    const fence = block.match(/^`+/)[0];
+    assert.strictEqual(fence, '````');
+    assert.ok(block.endsWith(`\n${fence}`));
+    assert.ok(block.includes(`\n${text}\n`));
+});
+
 test('parsePortFile', () => {
     assert.strictEqual(core.parsePortFile('5555'), 5555);
     assert.strictEqual(core.parsePortFile('5555\n'), 5555);

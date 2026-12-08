@@ -12,7 +12,7 @@ import {
 import {
     chooseNreplHome, findNreplPortFor, nreplCompletionItems, type NreplCompletionItem, getReplHtml, makeNonce, NREPL_PORT_FILE,
     NreplConnectCancelled, checkServerIdEcho, NreplConnection, evalMessage, completeMessage, macroexpandMessage, nreplRequestOn, openFileRefusedMessage, openFileWarning, resolveActiveFile,
-    resolveOpenableFile, nreplFileOf,
+    resolveOpenableFile, nreplFileOf, inlineResultText, markdownCodeBlock,
     NreplServerSupervisor, panelCompleteMessage, panelEvalMessage, ReplScopeState, replScopeChoices,
     replPanelResult, type ReplPanelResult, NREPL_STDOUT_FIELD, NREPL_STDERR_FIELD, replScopeView, symbolPrefixStart, wordBoundaryRule, mergeCompletionResults, nreplReplaceStart,
 } from './nreplCore';
@@ -920,6 +920,21 @@ function nreplRequest(msg: Record<string, unknown>): Promise<any> {
     });
 }
 
+/** The editor currently showing an eval result decoration, if any. */
+let decoratedEditor: vscode.TextEditor | undefined;
+
+/** The single lifetime policy for the result decoration: every trigger calls this. */
+function clearResultDecoration(): void {
+    const editor = decoratedEditor;
+    decoratedEditor = undefined;
+    if (!editor) return;
+    try {
+        editor.setDecorations(resultDecorationType, []);
+    } catch {
+        // Editor was disposed; its decorations are already gone.
+    }
+}
+
 async function evalAndShow(code: string, editor: vscode.TextEditor, range: [number, number]): Promise<void> {
     try {
         const result = await nreplEval(code, editor.document, range);
@@ -938,7 +953,7 @@ async function evalAndShow(code: string, editor: vscode.TextEditor, range: [numb
         }
 
         if (parts.length > 0) {
-            const msg = parts.join(' | ');
+            const { inline, full } = inlineResultText(parts.join(' | '));
             const endPos = editor.document.positionAt(range[1]);
             const line = endPos.line;
             const lineEnd = editor.document.lineAt(line).range.end;
@@ -949,20 +964,19 @@ async function evalAndShow(code: string, editor: vscode.TextEditor, range: [numb
 
             const decoration: vscode.DecorationOptions = {
                 range: new vscode.Range(lineEnd, lineEnd),
+                // Untrusted markdown: no command links, no copy button.
+                hoverMessage: full === undefined ? undefined : new vscode.MarkdownString(markdownCodeBlock(full)),
                 renderOptions: {
                     after: {
-                        contentText: ` => ${msg}`,
+                        contentText: ` => ${inline}`,
                         color,
                     },
                 },
             };
+            // One result decoration at a time, even across editors.
+            clearResultDecoration();
             editor.setDecorations(resultDecorationType, [decoration]);
-
-            setTimeout(() => {
-                if (vscode.window.activeTextEditor === editor) {
-                    editor.setDecorations(resultDecorationType, []);
-                }
-            }, 5000);
+            decoratedEditor = editor;
         }
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1276,6 +1290,10 @@ export async function activate(context: vscode.ExtensionContext) {
 
     trackLispyEditor(vscode.window.activeTextEditor);
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(trackLispyEditor));
+    context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => clearResultDecoration()));
+    context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((e) => {
+        if (e.contentChanges.length > 0 && e.document === decoratedEditor?.document) clearResultDecoration();
+    }));
 
     // Status bar
     createStatusBar(context);

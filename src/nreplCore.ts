@@ -1733,3 +1733,28 @@ export class NreplServerSupervisor {
         });
     }
 }
+
+/**
+ * Split an eval result into the one-line text shown inline after the code and,
+ * for a multi-line value, the full text for a hover. VS Code renders decoration
+ * text on a single line, so a numpy repr or traceback must be summarised.
+ * The "(+N lines)" counts every line after the first shown one (blank lines
+ * inside the value included): it is what the inline text hides.
+ */
+export function inlineResultText(value: string): { inline: string; full?: string } {
+    const full = value.replace(/\r\n/g, '\n').replace(/\s+$/, '');
+    const lines = full.split('\n');
+    const first = lines.findIndex((l) => l.trim() !== '');
+    if (first < 0 || first === lines.length - 1) {
+        return { inline: first < 0 ? '' : lines[first].trimEnd() };
+    }
+    const hidden = lines.length - first - 1;
+    return { inline: `${lines[first].trimEnd()} … (+${hidden} lines)`, full };
+}
+
+/** Fence text as a markdown code block whose fence outgrows any backtick run inside it. */
+export function markdownCodeBlock(text: string): string {
+    const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
+    const fence = '`'.repeat(Math.max(3, longest + 1));
+    return `${fence}text\n${text}\n${fence}`;
+}
