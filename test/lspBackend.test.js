@@ -435,9 +435,9 @@ test('the install command runs pip through the selected interpreter, however its
 
 // 0.7.0 is the first PyPI release with the backend selector and the ty default; an older pin
 // would install a lispython the probe calls unsupported or outdated.
-test('the install requirement pins a lispython with the backend selector and ty default', () => {
-    const [major, minor] = backendLib.LISPYTHON_MIN_VERSION.split('.').map(Number);
-    assert.ok(major > 0 || minor >= 7, backendLib.LISPYTHON_MIN_VERSION);
+test('the install requirement is pinned to the first release with the selector and ty default', () => {
+    assert.strictEqual(backendLib.lispythonInstallCommand('python', 'lsp', { platform: 'linux' }),
+        'python -m pip install "lispython[lsp]>=0.7.0"');
 });
 
 // PowerShell, VS Code's default Windows terminal, runs a quoted program only through `&`.
