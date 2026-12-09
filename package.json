@@ -201,12 +201,12 @@
           ],
           "markdownEnumDescriptions": [
             "ty when installed, else basedpyright when installed, else pyrefly when installed, else off.",
-            "ty, from `<python> -m pip install \"lispython[lsp]\"`.",
-            "basedpyright, from `<python> -m pip install \"lispython[lsp-basedpyright]\"`.",
-            "pyrefly, from `<python> -m pip install \"lispython[lsp-pyrefly]\"`.",
+            "ty, from the `lsp` extra of lispython.",
+            "basedpyright, from the `lsp-basedpyright` extra of lispython.",
+            "pyrefly, from the `lsp-pyrefly` extra of lispython.",
             "No Python backend: lispython's own diagnostics, completion and hover only."
           ],
-          "markdownDescription": "The Python type checker the LisPython language server runs over the compiled code, for Python type checking, completion and hover. A named backend that is not installed for `#lispython.lsp.pythonPath#` turns those features off; the extension warns and shows the install command for that interpreter (`<python> -m pip install ...`). Needs lispython's backend selector, which no PyPI release has yet (0.6.0 ignores this setting): install lispython from its repository; the extension warns with the command. Changing this restarts the server."
+          "markdownDescription": "The Python type checker the LisPython language server runs over the compiled code, for Python type checking, completion and hover. A named backend that is not installed for `#lispython.lsp.pythonPath#` turns those features off; the extension warns and shows the install command for that interpreter (`<python> -m pip install ...`). Needs lispython 0.7.0 or later (older releases ignore this setting); the extension warns with the upgrade command. Changing this restarts the server."
         },
         "lispython.lpyPath": {
           "type": "string",

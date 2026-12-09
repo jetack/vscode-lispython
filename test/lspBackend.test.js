@@ -303,13 +303,13 @@ test('a named backend the interpreter lacks warns with its install command', { s
         assert.ok(w.msg.includes(copied), `warning does not name the copied command: ${w.msg}`);
         // The copied command installs through the selected interpreter, not a bare pip.
         runInShell(copied);
-        assert.deepStrictEqual(fake.pipArgs(), ['install', 'lispython[lsp]']);
+        assert.deepStrictEqual(fake.pipArgs(), ['install', `lispython[lsp]>=${backendLib.LISPYTHON_MIN_VERSION}`]);
     } finally {
         await ext.stop();
     }
 });
 
-test('a pre-ty-default lispython that cannot run ty is reinstalled from the repository', { skip: needsPython }, async () => {
+test('a pre-ty-default lispython that cannot run ty is upgraded from PyPI', { skip: needsPython }, async () => {
     const cases = [
         // Knows ty but lacks it; its `lsp` extra installs basedpyright, so a plain install would not bring ty.
         makeFakePython({ installed: ['basedpyright'], defaultBackends: ['basedpyright', 'pyrefly'] }),
@@ -326,12 +326,12 @@ test('a pre-ty-default lispython that cannot run ty is reinstalled from the repo
         );
         try {
             const w = await waitFor(() => ext.warnings.find((x) => /"ty"/.test(x.msg)), 'reinstall warning');
-            assert.match(w.msg, /reinstall it from its repository/i);
+            assert.match(w.msg, /upgrade it with/i);
+            assert.doesNotMatch(w.msg, /repository|git\+/i);
             const copied = await waitFor(() => ext.clipboard[0], 'clipboard');
             assert.ok(w.msg.includes(copied), `warning does not name the copied command: ${w.msg}`);
             runInShell(copied);
-            assert.deepStrictEqual(fake.pipArgs(),
-                ['install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
+            assert.deepStrictEqual(fake.pipArgs(), ['install', `lispython[lsp]>=${backendLib.LISPYTHON_MIN_VERSION}`]);
         } finally {
             await ext.stop();
         }
@@ -356,9 +356,8 @@ test('a lispython without the backend selector warns to upgrade it',{ skip: need
             const copied = await waitFor(() => ext.clipboard[0], 'clipboard');
             assert.ok(w.msg.includes(copied), w.msg);
             runInShell(copied);
-            // No PyPI release has the selector, so the command installs the repository's lispython.
-            assert.deepStrictEqual(fake.pipArgs(),
-                ['install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
+            assert.doesNotMatch(w.msg, /repository|git\+/i);
+            assert.deepStrictEqual(fake.pipArgs(), ['install', `lispython[lsp]>=${backendLib.LISPYTHON_MIN_VERSION}`]);
         } finally {
             await ext.stop();
         }
@@ -429,22 +428,22 @@ test('the install command runs pip through the selected interpreter, however its
     fs.chmodSync(python, 0o755);
     const args = () => fs.readFileSync(path.join(dir, 'args'), 'utf8').split('\n').filter(Boolean);
     runInShell(backendLib.lispythonInstallCommand(python, 'lsp-ty', { platform: 'linux' }));
-    assert.deepStrictEqual(args(), ['-m', 'pip', 'install', 'lispython[lsp-ty]']);
-    runInShell(backendLib.lispythonInstallCommand(python, 'lsp', { fromRepository: true, platform: 'linux' }));
-    assert.deepStrictEqual(args(),
-        ['-m', 'pip', 'install', '--force-reinstall', `lispython[lsp] @ git+${backendLib.LISPYTHON_REPOSITORY}`]);
+    assert.deepStrictEqual(args(), ['-m', 'pip', 'install', `lispython[lsp-ty]>=${backendLib.LISPYTHON_MIN_VERSION}`]);
+    runInShell(backendLib.lispythonInstallCommand(python, undefined, { platform: 'linux' }));
+    assert.deepStrictEqual(args(), ['-m', 'pip', 'install', `lispython>=${backendLib.LISPYTHON_MIN_VERSION}`]);
 });
 
 // PowerShell, VS Code's default Windows terminal, runs a quoted program only through `&`.
 test('on Windows a quoted interpreter path is invoked the way PowerShell runs it', () => {
     const cmd = (p) => backendLib.lispythonInstallCommand(p, 'lsp-ty', { platform: 'win32' });
+    const req = `"lispython[lsp-ty]>=${backendLib.LISPYTHON_MIN_VERSION}"`;
     assert.strictEqual(cmd('C:\\Program Files\\Python312\\python.exe'),
-        '& "C:\\Program Files\\Python312\\python.exe" -m pip install "lispython[lsp-ty]"');
+        `& "C:\\Program Files\\Python312\\python.exe" -m pip install ${req}`);
     assert.strictEqual(cmd('C:\\Users\\me\\.venv\\Scripts\\python.exe'),
-        'C:\\Users\\me\\.venv\\Scripts\\python.exe -m pip install "lispython[lsp-ty]"');
+        `C:\\Users\\me\\.venv\\Scripts\\python.exe -m pip install ${req}`);
     // $ and ` are live inside a PowerShell double-quoted string.
     assert.strictEqual(cmd('C:\\a $b`c\\python.exe'),
-        '& "C:\\a `$b``c\\python.exe" -m pip install "lispython[lsp-ty]"');
+        `& "C:\\a \`$b\`\`c\\python.exe" -m pip install ${req}`);
 });
 
 test('a failed server start does not block later restarts', { skip: needsPython }, async () => {
@@ -507,7 +506,6 @@ test('the backend probe answers for every backend against a lispython checkout',
     const project = JSON.parse(execFileSync(python, ['-c',
         'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))["project"]))',
         path.join(checkout, 'pyproject.toml')], { encoding: 'utf8' }));
-    assert.strictEqual(project.urls.Repository, backendLib.LISPYTHON_REPOSITORY);
     const extras = project['optional-dependencies'];
     for (const name of backendLib.LSP_BACKENDS) {
         const extra = backendLib.LSP_BACKEND_EXTRAS[name];

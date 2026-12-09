@@ -37,8 +37,11 @@ export function lspInitializationOptions(setting: string | undefined): { backend
     return { backend: setting };
 }
 
-/** lispython's source repository, the `Repository` URL in its pyproject.toml. */
-export const LISPYTHON_REPOSITORY = 'https://github.com/jetack/lispython';
+/**
+ * The first PyPI release with the backend selector and ty as the default backend (extras `lsp`,
+ * `lsp-ty`, `lsp-basedpyright`, `lsp-pyrefly`, `lsp-ruff`). Every install command pins it.
+ */
+export const LISPYTHON_MIN_VERSION = '0.7.0';
 
 /**
  * `program` as the command word of a terminal command line: POSIX sh quoting, or on win32 the
@@ -56,22 +59,21 @@ export function shellCommandWord(program: string, platform: NodeJS.Platform = pr
 }
 
 /**
- * `<python> -m pip install "lispython[<extra>]"`, the one builder for every install command the
+ * `<python> -m pip install "lispython[<extra>]>=<LISPYTHON_MIN_VERSION>"` (no `[<extra>]` when
+ * `extra` is undefined), the one builder for every install command the
  * extension shows or copies. It runs pip through the selected interpreter, because a bare `pip`
  * is whichever comes first on PATH and can install into a different environment.
  *
- * `fromRepository` installs lispython from its repository instead of PyPI, for features no PyPI
- * release has yet. It force-reinstalls because the repository still carries the released version
- * number, so `-U` would keep the installed release.
+ * The requirement carries LISPYTHON_MIN_VERSION, so the one command also upgrades a lispython
+ * that predates the backend selector or the ty default; no `-U` or `--force-reinstall` needed.
  */
 export function lispythonInstallCommand(
     pythonPath: string,
     extra: string | undefined,
-    { fromRepository = false, platform = process.platform }: { fromRepository?: boolean; platform?: NodeJS.Platform } = {},
+    { platform = process.platform }: { platform?: NodeJS.Platform } = {},
 ): string {
     const name = extra ? `lispython[${extra}]` : 'lispython';
-    const requirement = fromRepository ? `"${name} @ git+${LISPYTHON_REPOSITORY}"` : extra ? `"${name}"` : name;
-    return `${shellCommandWord(pythonPath, platform)} -m pip install ${fromRepository ? '--force-reinstall ' : ''}${requirement}`;
+    return `${shellCommandWord(pythonPath, platform)} -m pip install "${name}>=${LISPYTHON_MIN_VERSION}"`;
 }
 
 /** Whether a setting names a backend whose installation is worth checking. */
@@ -86,7 +88,7 @@ const BACKEND_PROBE_STATES = ['installed', 'missing', 'outdated', 'unknown', 'un
  * without `BACKENDS`/`backend_argv`), so its server ignores `initializationOptions.backend`.
  * `outdated`: the backend is missing and the lispython predates ty becoming the default. Some of
  * its extras differ from LSP_BACKEND_EXTRAS (`lsp` installs basedpyright there), so every backend
- * is installed by reinstalling lispython from its repository, one rule.
+ * is installed by upgrading lispython to LISPYTHON_MIN_VERSION, one rule.
  */
 export type BackendProbeResult = typeof BACKEND_PROBE_STATES[number];
 
@@ -150,25 +152,24 @@ export function backendProblem(
     const extra = isLspBackend(name) ? LSP_BACKEND_EXTRAS[name] : undefined;
     const notInstalled = `the Python backend "${name}" is not installed for ${pythonPath}, ${consequence}`;
     const unknown = `the lispython at ${pythonPath} does not know the Python backend "${name}", ${consequence}`;
-    const withCommand = (text: string, fromRepository: boolean): BackendProblem => {
-        const installCommand = lispythonInstallCommand(pythonPath, extra, { fromRepository, platform });
+    const withCommand = (text: string): BackendProblem => {
+        const installCommand = lispythonInstallCommand(pythonPath, extra, { platform });
         return { message: `LisPython LSP: ${text} ${installCommand}`, installCommand };
     };
     if (result === 'unsupported') {
-        // No PyPI release has the backend selector yet, so the command installs the repository's.
         return withCommand(`the lispython at ${pythonPath} has no Python backend selector, ` +
-            `so the server ignores "${name}". Install lispython from its repository with:`, true);
+            `so the server ignores "${name}". Upgrade it with:`);
     }
     if (result === 'installed') return undefined;
     if (!extra) {
         return { message: `LisPython LSP: ${unknown} Pick one of ${LSP_BACKENDS.join(', ')}, or upgrade lispython.` };
     }
-    if (result === 'missing') return withCommand(`${notInstalled} Install it with:`, false);
+    if (result === 'missing') return withCommand(`${notInstalled} Install it with:`);
     if (result === 'outdated') {
-        // An outdated lispython's extras name other packages, so replace it before using one.
+        // An outdated lispython's extras name other packages, so upgrade it before using one.
         return withCommand(`${notInstalled} The extras of this lispython predate ty becoming the default; ` +
-            'reinstall it from its repository with:', true);
+            'upgrade it with:');
     }
     // A backend the extension knows and this lispython does not: its selector predates it.
-    return withCommand(`${unknown} Reinstall it from its repository with:`, true);
+    return withCommand(`${unknown} Upgrade it with:`);
 }
