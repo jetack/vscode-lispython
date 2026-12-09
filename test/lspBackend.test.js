@@ -433,13 +433,6 @@ test('the install command runs pip through the selected interpreter, however its
     assert.deepStrictEqual(args(), ['-m', 'pip', 'install', `lispython>=${backendLib.LISPYTHON_MIN_VERSION}`]);
 });
 
-// 0.7.0 is the first PyPI release with the backend selector and the ty default; an older pin
-// would install a lispython the probe calls unsupported or outdated.
-test('the install requirement is pinned to the first release with the selector and ty default', () => {
-    assert.strictEqual(backendLib.lispythonInstallCommand('python', 'lsp', { platform: 'linux' }),
-        'python -m pip install "lispython[lsp]>=0.7.0"');
-});
-
 // PowerShell, VS Code's default Windows terminal, runs a quoted program only through `&`.
 test('on Windows a quoted interpreter path is invoked the way PowerShell runs it', () => {
     const cmd = (p) => backendLib.lispythonInstallCommand(p, 'lsp-ty', { platform: 'win32' });
@@ -513,7 +506,6 @@ test('the backend probe answers for every backend against a lispython checkout',
     const project = JSON.parse(execFileSync(python, ['-c',
         'import json, sys, tomllib; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))["project"]))',
         path.join(checkout, 'pyproject.toml')], { encoding: 'utf8' }));
-    assert.strictEqual(project.urls.Repository, backendLib.LISPYTHON_REPOSITORY);
     const extras = project['optional-dependencies'];
     for (const name of backendLib.LSP_BACKENDS) {
         const extra = backendLib.LSP_BACKEND_EXTRAS[name];

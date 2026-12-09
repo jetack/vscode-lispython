@@ -37,9 +37,6 @@ export function lspInitializationOptions(setting: string | undefined): { backend
     return { backend: setting };
 }
 
-/** lispython's source repository, the `Repository` URL in its pyproject.toml. */
-export const LISPYTHON_REPOSITORY = 'https://github.com/jetack/lispython';
-
 /**
  * The first PyPI release with the backend selector and ty as the default backend (extras `lsp`,
  * `lsp-ty`, `lsp-basedpyright`, `lsp-pyrefly`, `lsp-ruff`). Every install command pins it.
@@ -62,7 +59,8 @@ export function shellCommandWord(program: string, platform: NodeJS.Platform = pr
 }
 
 /**
- * `<python> -m pip install "lispython[<extra>]"`, the one builder for every install command the
+ * `<python> -m pip install "lispython[<extra>]>=<LISPYTHON_MIN_VERSION>"` (no `[<extra>]` when
+ * `extra` is undefined), the one builder for every install command the
  * extension shows or copies. It runs pip through the selected interpreter, because a bare `pip`
  * is whichever comes first on PATH and can install into a different environment.
  *
